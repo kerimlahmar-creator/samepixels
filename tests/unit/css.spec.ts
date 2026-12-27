@@ -8,6 +8,7 @@ const css = cssRewriter({
   names: { arial: "SANS", "segoe ui": "UI", menlo: "MONO", georgia: "SERIF" },
   standard: "STANDARD",
   caption: "CAPTION",
+  colors: { "-webkit-focus-ring-color": "RING", highlight: "LIGHT", linktext: "LINK" },
   local: { arial: "/arial.woff2" },
   boldNote: "BOLD",
   code: "code, pre",
@@ -51,7 +52,13 @@ const VALUES: [property: string, before: string, after: string | undefined][] = 
   ["--color", "red", undefined],
   ["--anything", "a serif", undefined],
   ["hyphens", "auto", "manual"],
-  ["outline", "auto 1px -webkit-focus-ring-color", "auto 1px light-dark(#005fcc, #99c8ff)"],
+  ["outline", "auto 1px -webkit-focus-ring-color", "auto 1px RING"],
+  ["background", "linear-gradient(LinkText, red) url(highlight.png) highlight!important", "linear-gradient(LINK, red) url(highlight.png) LIGHT!important"],
+  ["border-color", "var(--highlight) 'Highlight' x-highlight", undefined],
+  ["animation", "highlight 1s", undefined],
+  ["text-rendering", "geometricPrecision", "auto"],
+  ["text-rendering", "optimizeLegibility", undefined],
+  ["scrollbar-gutter", "stable both-edges", "auto"],
   ["color", "red", undefined],
 ];
 for (const [property, before, after] of VALUES) {
@@ -105,6 +112,10 @@ const SHEETS: Record<string, [before: string, after: string]> = {
   "a dropdown without a style": [
     "select{appearance:unset}",
     "select{appearance:unset;--samepixels-native:initial;--samepixels-appearance:initial}",
+  ],
+  "colors of the system": [
+    "a{color:LinkText}@media (forced-colors: active){a{color:LinkText;text-rendering:geometricprecision}}",
+    "a{color:LINK}@media (forced-colors: active){a{color:LinkText;text-rendering:auto}}",
   ],
   "an outline that isn't there": ["a{-webkit-text-stroke:0 red;color:red}", "a{-webkit-text-stroke:0 red;color:red}"],
   "letters that are nothing but an outline": [

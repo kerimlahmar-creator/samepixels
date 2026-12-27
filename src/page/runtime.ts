@@ -207,14 +207,39 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     loadedNow.add(font + text);
     addLater();
     load.call(document.fonts, font, text).catch(() => undefined);
+    finishLoading();
+  }
+
+  /** Loads all stand-ins at once that the browser has started to load. Returns whether there were any. */
+  function finishLoading(): boolean {
+    if (!mayLoad || document.fonts.status !== "loading") return false;
+    let isAny = false;
     for (const [face, description] of ours) {
       if (face.status !== "loading" || face === scout) continue;
       const data = ask(description.source as string);
-      if (!data) return;
+      if (!data) return isAny;
+      isAny = true;
       ours.delete(face);
       remove.call(document.fonts, face);
       addUnlessTheirs(description, data);
     }
+    return isAny;
+  }
+
+  let hasNewText = false;
+  /**
+   * What a script measures has to be right the first time, because some never measure again. An installed font would be there from the
+   * start, so ours has to be there as well.
+   */
+  function measure<T>(read: () => T): T {
+    flush();
+    if (!isAdded && hasNewText && mayLoad) {
+      hasNewText = false;
+      if (UNUSUAL.test(document.documentElement?.textContent ?? "")) addLater();
+    }
+    let result = read();
+    for (let tries = 0; tries < 3 && finishLoading(); tries++) result = read();
+    return result;
   }
 
   /** For bold text, the browser would have loaded the font itself, and a page may wait for that. So that has to load as well. */
@@ -335,7 +360,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   /** A shorthand with a variable in it can only be read as a whole. */
   const WHOLE: Record<string, string> = { "font-family": "font", "-webkit-text-stroke-width": "-webkit-text-stroke" };
   /** What has to be different in declarations that the browser has read already. */
-  function changesFor(style: CSSStyleDeclaration, isRule = false): Change[] {
+  function changesFor(style: CSSStyleDeclaration, rule?: CSSRule): Change[] {
     const changes: Change[] = [];
     const add = (name: string, value: string, priority: string) => {
       if (style.getPropertyValue(name) !== value) changes.push([name, value, priority]);
@@ -347,7 +372,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
       const text = style.getPropertyValue(property);
       if (!text) continue;
       const priority = style.getPropertyPriority(property);
-      add(property, (isRule || priority ? css.plainCode(property, text, !!priority) : undefined) ?? css.value(property, text) ?? text, priority);
+      add(property, (rule instanceof CSSStyleRule || priority ? css.plainCode(property, text, !!priority) : undefined) ?? css.value(property, text, () => around(rule)) ?? text, priority);
       const more = property.startsWith("-webkit-text-stroke") ? css.outline((name) => style.getPropertyValue(name)) : css.companion(property, text);
       for (const [name, value] of Object.entries(more ?? {})) add(name, value, priority);
     }
@@ -359,14 +384,14 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
    * "padding: var(--space); padding-top: 0", it says nothing about the other sides.
    */
   function fixRule(rule: CSSRule & { style: CSSStyleDeclaration }): void {
-    const isStyle = rule instanceof CSSStyleRule;
-    const style = isStyle ? styleOf.call(rule) : rule.style;
-    for (const change of changesFor(style, isStyle)) {
+    const style = rule instanceof CSSStyleRule ? styleOf.call(rule) : rule.style;
+    for (const change of changesFor(style, rule)) {
       style.setProperty(...change);
       if (/--samepixels-(?:plain|measuring),/.test(change[1])) css.notePlain(selectorsOf(rule), !!change[2]);
     }
     if (!style.getPropertyValue("font-family") && !style.getPropertyValue("font") && style.getPropertyValue("--samepixels-code")) style.removeProperty("--samepixels-code");
   }
+  const around = (rule?: CSSRule | null): string[] => (rule ? [...around(rule.parentRule), rule instanceof CSSMediaRule ? rule.conditionText : ""] : []);
   function selectorsOf(rule: CSSRule | null): string[] {
     return rule ? [...selectorsOf(rule.parentRule), ...(rule instanceof CSSStyleRule ? [rule.selectorText] : [])] : [];
   }
@@ -796,6 +821,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   }
 
   function changed(records: MutationRecord[]): void {
+    hasNewText = true;
     const sheets = new Set<Element>();
     const parents = new Set<Element>();
     for (const { type, target, addedNodes, attributeName } of records) {
@@ -959,20 +985,19 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   for (const [prototype, names] of MEASURE) {
     for (const name of names.split(" ")) {
       const { get, value } = Object.getOwnPropertyDescriptor(prototype, name) as { get?: () => unknown; value?: (...args: unknown[]) => unknown };
-      if (get) patch(prototype, name, { get(this: object) { flush(); return get.call(this); } });
-      else patch(prototype, name, { value: function (this: object, ...args: unknown[]) { flush(); return value!.apply(this, args); } });
+      if (get) patch(prototype, name, { get(this: object) { return measure(() => get.call(this)); } });
+      else patch(prototype, name, { value: function (this: object, ...args: unknown[]) { return measure(() => value!.apply(this, args)); } });
     }
   }
   patch(window, "getComputedStyle", {
     value: function (...args: Parameters<typeof getComputedStyle>) {
       return new Proxy(computed(...args), {
         get(target, name) {
-          flush();
-          const value = Reflect.get(target, name) as unknown;
+          const value = measure(() => Reflect.get(target, name) as unknown);
           if (typeof value === "string") return theirs(value);
           if (typeof value !== "function") return value;
           return (...args: unknown[]) => {
-            const result = value.apply(target, args) as unknown;
+            const result = measure(() => value.apply(target, args) as unknown);
             return typeof result === "string" ? theirs(result) : result;
           };
         },
@@ -1005,7 +1030,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
       const box = measureText.call(context, text);
       const place = context.getTransform();
       const corners = [-box.actualBoundingBoxLeft - margin, box.actualBoundingBoxRight + margin].flatMap((right) =>
-        [-box.actualBoundingBoxAscent - margin, box.actualBoundingBoxDescent + margin].map((down) => place.transformPoint({ x: x + right, y: y + down })),
+        [-box.actualBoundingBoxAscent - margin, box.actualBoundingBoxDescent + margin].map((down) => place.transformPoint({ x: +x + right, y: +y + down })),
       );
       const range = (values: number[], size: number) => [Math.max(0, Math.floor(Math.min(...values)) - 1), Math.min(size, Math.ceil(Math.max(...values)) + 1)] as const;
       const [left, right] = range(corners.map(({ x }) => x), context.canvas.width);
@@ -1051,10 +1076,10 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
         const around = css.around(width / scale);
         const strength = Math.min(1, (this.lineWidth * scale) / (width + 1));
         paint(this, this.strokeStyle, args, this.lineWidth, strength, (outline, inside) => {
-          for (const [right, down] of around) outline!.fillText(text, x + right, y + down, ...rest);
+          for (const [right, down] of around) outline!.fillText(text, +x + right, +y + down, ...rest);
           inside!.fillText(text, x, y, ...rest);
           inside!.globalCompositeOperation = "destination-in";
-          for (const [right, down] of around) inside!.fillText(text, x + right, y + down, ...rest);
+          for (const [right, down] of around) inside!.fillText(text, +x + right, +y + down, ...rest);
           outline!.save();
           outline!.resetTransform();
           outline!.globalCompositeOperation = "destination-out";

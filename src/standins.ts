@@ -20,6 +20,19 @@ export const boldFrom = (address: string): Bold | undefined => {
 /** The name of a function that pages can call to get fonts, for the few that may not load any. */
 export const BRIDGE = "__samepixels__";
 
+/** Colors that Chromium takes from the system, the way they are on macOS in light and in dark mode. */
+const COLORS = {
+  "-webkit-focus-ring-color": "light-dark(#005fcc, #99c8ff)",
+  activetext: "#f00",
+  graytext: "#808080",
+  highlight: "light-dark(rgb(128 188 254 / .6), rgb(63 99 139 / .8))",
+  highlighttext: "light-dark(#000, #fff)",
+  linktext: "light-dark(#00e, #9e9eff)",
+  selecteditem: "light-dark(#b3d7ff, #99c8ff)",
+  selecteditemtext: "light-dark(#000, #3b3b3b)",
+  visitedtext: "light-dark(#551a8b, #d0adf0)",
+};
+
 interface StandIn {
   package: string;
   /** The package's stylesheets, which say which characters each font file has. */
@@ -252,6 +265,7 @@ export function pageOptions(extra: readonly string[] = [], folders: readonly str
     names: forEach(NAMES),
     standard: stack("serif"),
     caption: stack("sans"),
+    colors: COLORS,
     local,
     boldNote: BOLD_NOTE,
     code: CODE,
@@ -288,6 +302,7 @@ function baseSheet(stack: Stack): string {
   button, input, select, ::file-selector-button { font-family: ${stack("sans")} }
   textarea, input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) { font-family: ${stack("mono")} }
   ${CODE} { --samepixels-code: ${stack("mono")}, monospace; --samepixels-plain: monospace }
+  [text-rendering="geometricPrecision" i] { text-rendering: auto }
   math { font-family: ${stack("math")}, math }
   [style*="text-stroke"] { -webkit-text-stroke-width: var(--samepixels-stroke, revert-layer) !important }
   :is(audio, video)::-webkit-media-controls-current-time-display { font-family: ${stack("sans")} }

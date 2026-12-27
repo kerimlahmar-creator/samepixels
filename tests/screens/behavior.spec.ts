@@ -152,6 +152,24 @@ test("text keeps its color", async ({ browser }) => {
   ours.forEach((color, i) => color.forEach((value, channel) => expect(Math.abs(value - original[i]![channel]!), `line ${i}: ${color} instead of ${original[i]}`).toBeLessThanOrEqual(6)));
 });
 
+test("a script that measures text at once", async ({ page }) => {
+  // The line in the middle needs a font that is not there from the start.
+  await page.route("**/measure", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<pre style="font:15px monospace">a<span>│ ❯</span></pre><script>
+        const span = document.querySelector("span");
+        const measure = () => [span.offsetWidth, span.getBoundingClientRect().height, getComputedStyle(span.parentElement).height];
+        window.first = measure();
+        document.fonts.ready.then(() => { window.last = measure(); });
+      </script>`,
+    }),
+  );
+  await page.goto("/measure");
+  await page.waitForFunction("window.last");
+  expect(await page.evaluate("window.first")).toEqual(await page.evaluate("window.last"));
+});
+
 test("a stylesheet with a checksum", async ({ page }) => {
   const css = "p { font: 20px Verdana; color: rgb(1, 2, 3) }";
   const sum = await crypto.subtle.digest("SHA-256", Buffer.from(css));

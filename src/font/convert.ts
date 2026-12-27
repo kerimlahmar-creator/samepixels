@@ -32,6 +32,8 @@ const BOLD = 1 / 30;
 const BOLD_WEIGHT = 700;
 /** From this weight on, browsers count a font as bold. */
 const BOLD_ENOUGH = 600;
+/** Chromium tries to make our bold versions even bolder. That does nothing to color glyphs, but the box for "x" grows by this much. */
+const GROWTH = 1 / 64;
 
 /** How bold a font is that has to become bold: what the page says, or "auto" if it doesn't say. */
 export type Bold = number | "auto";
@@ -77,7 +79,7 @@ export function paintEveryGlyph({ flavor, tables: old }: Font, bold?: Bold): Fon
     // Times like "9:30 AM" have an ordinary space on macOS, and a narrow one everywhere else.
     const space = characters.glyphs.get(SPACE);
     if (space !== undefined) characters.glyphs.set(NARROW_SPACE, space);
-    addDecoys(tables, [decoyForX(tables, characters), decoyForEmoji(characters)]);
+    addDecoys(tables, [decoyForX(tables, characters, bold !== undefined), decoyForEmoji(characters)]);
     tables["cmap"] = writeCharacterMap(characters);
   }
   return { flavor, tables };
@@ -108,12 +110,13 @@ interface Decoy {
  * For the height and width of a typical letter, macOS measures the "x", while the others read two numbers from the font. So "x"
  * becomes a box with exactly those two numbers.
  */
-function decoyForX(tables: Font["tables"], characters: CharacterMap): Decoy | undefined {
+function decoyForX(tables: Font["tables"], characters: CharacterMap, isBold: boolean): Decoy | undefined {
   const x = characters.glyphs.get(LETTER_X);
   if (x === undefined) return undefined;
   const os2 = tables["OS/2"]!;
   const width = os2.readInt16BE(2);
-  const height = os2.readUInt16BE(0) >= 2 ? os2.readInt16BE(86) : 0;
+  const growth = isBold ? Math.round(tables["head"]!.readUInt16BE(18) * GROWTH) : 0;
+  const height = os2.readUInt16BE(0) >= 2 ? os2.readInt16BE(86) - growth : 0;
   // Without a box, the width at least becomes what macOS would measure.
   const doWithout = () => void os2.writeInt16BE(widthOf(tables, x), 2);
   if (width > 0 && height > 0) return { width, height, becomes: x, use: (box) => characters.glyphs.set(LETTER_X, box), doWithout };

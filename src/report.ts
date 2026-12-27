@@ -1,6 +1,8 @@
 /** Finds out what still looks different on another computer, and why. */
 import type { BrowserContext, Frame, Page } from "@playwright/test";
 
+const after = <T>(ms: number, value: T) => new Promise<T>((done) => setTimeout(done, ms, value).unref());
+
 /** Fonts start to load when some text needs them, and then that text may turn out to need another one. */
 async function loadFonts(frame: Frame): Promise<void> {
   const load = async () => {
@@ -12,7 +14,7 @@ async function loadFonts(frame: Frame): Promise<void> {
 
 /** The text on a page that is drawn with fonts of this computer, because no other font has all of its characters. */
 export async function installedFonts(page: Page): Promise<{ font: string; text: string }[]> {
-  await Promise.race([Promise.all(page.frames().map(loadFonts)), new Promise((done) => setTimeout(done, 5000).unref())]);
+  await Promise.race([Promise.all(page.frames().map(loadFonts)), after(5000, undefined)]);
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("DOM.enable");
@@ -37,13 +39,14 @@ export async function installedFonts(page: Page): Promise<{ font: string; text: 
 
 /** What to tell someone whose test has failed, if there is anything. A page that hangs must not make the test hang too. */
 export function describe(context: BrowserContext, problems: Map<string, string>): Promise<string> {
-  return Promise.race([look(context, problems), new Promise<string>((done) => setTimeout(done, 5000, "").unref())]);
+  return Promise.race([look(context, problems), after(5000, "")]);
 }
 
 async function look(context: BrowserContext, problems: Map<string, string>): Promise<string> {
   const lines = [...problems].map(([font, reason]) => `Not converted, so it may look different on other systems: ${font} (${reason})`);
   for (const page of context.pages()) {
-    const found = await installedFonts(page).catch(() => []);
+    const answers = await Promise.race([page.evaluate(() => true).catch(() => false), after(1000, false)]);
+    const found = answers ? await installedFonts(page).catch(() => []) : [];
     for (const { font, text } of found.slice(0, 20)) {
       const unusual = [...new Set(text.match(/[^\0-\u024f\s]/gu))].slice(0, 20).join("");
       lines.push(`Drawn with "${font}" from this computer: ${unusual && unusual !== text ? `${unusual} in ` : ""}"${text.slice(0, 80)}"`);

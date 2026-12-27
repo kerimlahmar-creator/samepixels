@@ -17,6 +17,8 @@ export interface CssOptions {
   standard: string;
   /** The fonts for old keywords like `font: caption`. */
   caption: string;
+  /** Colors that come from the system, by their name in lower case, and what to say instead. */
+  colors: Record<string, string>;
   /** The address of a stand-in for `local("Arial")`, if there is one. */
   local: Record<string, string>;
   /** What to put behind the address of a font to get a bold version of it, together with how bold it is now. */
@@ -35,8 +37,8 @@ export interface CssRewriter {
   rule(css: string): string;
   /** Makes our layer the weakest one in a stylesheet that has layers of its own. */
   weakest(css: string): string;
-  /** One declaration's value. Returns undefined if it can stay as it is. */
-  value(property: string, value: string): string | undefined;
+  /** One declaration's value. Returns undefined if it can stay as it is. That can depend on the rules around it, such as "@media". */
+  value(property: string, value: string, around?: () => string[]): string | undefined;
   /** What to declare next to a property, if anything. */
   companion(property: string, value: string): Record<string, string> | undefined;
   /** What to declare instead of an outline around letters. It has to know what else the rule says. */
@@ -74,7 +76,8 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const IMPORTANT = /\s*!\s*important\s*$/i;
   /** Rules whose declarations are not about elements. */
   const OTHER_RULES = /^@(?:-[a-z]+-)?(?:font-face|font-feature-values|font-palette-values|property|counter-style|color-profile|page|view-transition)\b/i;
-  const FOCUS_RING = /-webkit-focus-ring-color/i;
+  const FORCED_COLORS = /forced-colors\s*:\s*active/i;
+  const HAS_COLORS = /color|^(?:background|border|outline|column-rule|text-decoration)|shadow$|^(?:fill|stroke)$/;
   const MARK = '"samepixels ';
 
   /** Goes past a string, a comment, an escaped character or an unquoted address, or else past one character. */
@@ -214,9 +217,13 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return fonts.some((font) => /^(?:["']|var\()/i.test(font) || isKnown(font)) ? shorthand(value) : undefined;
   }
 
-  function change(property: string, value: string): string | undefined {
+  const COLORS = new RegExp(`"[^"]*"|'[^']*'|url\\([^)]*\\)|(?<![\\w-])(?:${Object.keys(options.colors).join("|")})(?![\\w-])`, "gi");
+  function change(property: string, value: string, around: () => string[] = () => []): string | undefined {
     if (property.startsWith("--")) return variable(property, value);
-    if (FOCUS_RING.test(value)) return value.replace(new RegExp(FOCUS_RING, "gi"), "light-dark(#005fcc, #99c8ff)");
+    if (HAS_COLORS.test(property)) {
+      const changed = value.replace(COLORS, (found) => options.colors[found.toLowerCase()] ?? found);
+      return changed === value || around().some((rule) => FORCED_COLORS.test(rule)) ? undefined : changed;
+    }
     switch (property) {
       case "font-family":
         if (/^initial$/i.test(withoutComments(value))) return options.standard;
@@ -229,14 +236,20 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
       case "-webkit-hyphens":
         // Where words can be broken comes from the system.
         return /^auto$/i.test(withoutComments(value)) ? "manual" : undefined;
+      case "text-rendering":
+        // Only on Linux, this can move text up by a pixel.
+        return /^geometricprecision$/i.test(withoutComments(value)) ? "auto" : undefined;
+      case "scrollbar-gutter":
+        // Screenshots have no scrollbars, but only macOS leaves out the space for them as well.
+        return /^stable\b/i.test(withoutComments(value)) ? "auto" : undefined;
     }
     return undefined;
   }
 
-  function value(property: string, text: string): string | undefined {
+  function value(property: string, text: string, around?: () => string[]): string | undefined {
     const important = IMPORTANT.exec(text)?.[0] ?? "";
     const plain = text.slice(0, text.length - important.length);
-    const changed = change(property.startsWith("--") ? property : property.toLowerCase(), plain);
+    const changed = change(property.startsWith("--") ? property : property.toLowerCase(), plain, around);
     return changed === undefined || changed === plain ? undefined : changed + important;
   }
 
@@ -490,7 +503,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
           } else {
             const important = IMPORTANT.test(text) ? "!important" : "";
             const plain = plainCode(property, text.replace(IMPORTANT, ""), !!important);
-            const changed = plain ? plain + important : value(property, text);
+            const changed = plain ? plain + important : value(property, text, () => selectors);
             if (changed !== undefined) put(colon + 1, end, changed);
             if (plain || ONLY_MONOSPACE.test(text)) notePlain(selectors.filter((selector) => !selector.startsWith("@")), !!important);
             const isDone = /^\s*;\s*--samepixels-/.test(css.slice(end, end + 40));
@@ -517,6 +530,8 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return /^\s*@font-face\b/i.test(css) && result.includes(options.boldNote) && !css.includes(options.boldNote) ? `@media all{${result}}` : result;
   }
 
-  const properties = new Set(["font-family", "hyphens", "appearance", "all", "outline-color", "box-shadow", "-webkit-text-stroke-width"]);
+  const sides = ["top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"].map((side) => `border-${side}-color`);
+  const colored = ["color", "background-color", "background-image", ...sides, "outline-color", "box-shadow", "text-shadow", "text-decoration-color", "fill", "stroke"];
+  const properties = new Set(["font-family", "hyphens", "appearance", "all", "text-rendering", "scrollbar-gutter", "-webkit-text-stroke-width", ...colored]);
   return { sheet, rule, weakest, value, companion, outline, shadows, around, plainCode, properties, source, boldWeight, isBoldVersion, noteFor, families, plain, notePlain };
 }
