@@ -12,7 +12,10 @@ Take a screenshot on your Mac, and the test passes on Linux in CI. You need no D
 npm install --save-dev github:kerimlahmar-creator/samepixels#v0.1.0
 ```
 
-This gets it from GitHub, because it isn't on npm yet. Since version 12, npm only does that if your project's `.npmrc` says `allow-git=root`.
+This gets it from GitHub, because it isn't on npm yet. New package managers only do that if you allow it:
+
+- npm 12 needs `allow-git=root` in your project's `.npmrc`.
+- Yarn 4.19 needs `https://github.com/kerimlahmar-creator/samepixels.git` in the list `approvedGitRepositories` of your `.yarnrc.yml`.
 
 Then change where `test` comes from:
 
