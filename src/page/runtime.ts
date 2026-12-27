@@ -248,9 +248,11 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     // For bold text, the browser would have made a font bold that it has already, without waiting for anything.
     const faces = bolds.size ? [...values.call(document.fonts)].filter((face) => !ours.has(face)) : [];
     for (const face of faces) {
-      const files = face.status === "loading" && css.isBoldVersion(face.weight) ? bolds.get(keyOf(face)) : undefined;
-      if (!files || !faces.some((other) => other.status === "loaded" && css.boldWeight(other.weight) === face.weight && keyOf(other) === keyOf(face))) continue;
-      bolds.delete(keyOf(face));
+      if (face.status !== "loading" || !css.isBoldVersion(face.weight)) continue;
+      const font = keyOf(face);
+      const files = bolds.get(`${face.weight} ${font}`);
+      if (!files || !faces.some((other) => other.status === "loaded" && css.boldWeight(other.weight) === face.weight && keyOf(other) === font)) continue;
+      bolds.delete(`${face.weight} ${font}`);
       const data = ask(options.boldNow, new TextEncoder().encode(JSON.stringify(files)));
       if (!data) continue;
       const { weight, style, stretch, unicodeRange, sizeAdjust, ascentOverride, descentOverride, lineGapOverride } = face as FontFace & { sizeAdjust: string };
@@ -259,7 +261,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     }
     return isAny;
   }
-  const keyOf = ({ family, style, unicodeRange }: FontFace) => css.fontKey(family, style, unicodeRange);
+  const keyOf = ({ family, style, stretch, unicodeRange }: FontFace) => css.fontKey(family, style, stretch, unicodeRange);
 
   let hasNewText = false;
   /**
@@ -815,7 +817,9 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
 
   // --------------------------------------------------------------------------------------------------- Everything on a page
 
-  const OTHERS = `select, textarea, style, link, ${SVG_TEXT}, [style*="font"], [style*="--"], [style*="appearance"], [style*="hyphens"], [style*="all"], [style*="text-stroke"], [font-family], font[face]`;
+  /** A style attribute has to be looked at if it contains one of these. */
+  const IN_STYLES = ["font", "--", "appearance", "hyphens", "all", "text-stroke", "text-rendering", ...Object.keys(options.css.colors)];
+  const OTHERS = `select, textarea, style, link, ${SVG_TEXT}, ${IN_STYLES.map((text) => `[style*="${text}" i]`).join(", ")}, [font-family], font[face]`;
   const interesting = () => `${monospace}, ${OTHERS}`;
   const ATTRIBUTES = ["style", "class", "font-family", "face", "fill", "stroke", "stroke-width", "transform", "viewBox"];
 

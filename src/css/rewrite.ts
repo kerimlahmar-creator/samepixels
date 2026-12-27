@@ -58,10 +58,10 @@ export interface CssRewriter {
   isBoldVersion(weight: string): boolean;
   /** What comes behind the address of a font for its bold version. */
   noteFor(weight: string): string;
-  /** Where the bold versions of fonts come from, for every font that needed one. A font may offer several files. */
+  /** Where the bold versions of fonts come from: the weight of the version and the `fontKey` of the font, and the files that it offers. */
   bolds: Map<string, string[]>;
-  /** Tells fonts apart by their family, style and characters, however these are written. */
-  fontKey(family: string, style: string, range: string): string;
+  /** Tells fonts apart by everything but their weight, however these are written. */
+  fontKey(family: string, style: string, stretch: string, range: string): string;
   /** The names that came up of fonts that may be installed on some computers only. */
   families: Set<string>;
   /** The selectors that came up of rules whose only font is "monospace". */
@@ -82,7 +82,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   /** Rules whose declarations are not about elements. */
   const OTHER_RULES = /^@(?:-[a-z]+-)?(?:font-face|font-feature-values|font-palette-values|property|counter-style|color-profile|page|view-transition)\b/i;
   const FORCED_COLORS = /forced-colors\s*:\s*active/i;
-  const HAS_COLORS = /color|^(?:background|border|outline|column-rule|text-decoration)|shadow$|^(?:fill|stroke)$/;
+  const HAS_COLORS = /color|^(?:background|border|outline|column-rule|text-decoration|text-emphasis|filter|fill|stroke)|shadow$/;
   const MARK = '"samepixels ';
 
   /** Goes past a string, a comment, an escaped character or an unquoted address, or else past one character. */
@@ -223,10 +223,11 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   }
 
   const COLORS = new RegExp(`"[^"]*"|'[^']*'|url\\([^)]*\\)|(?<![\\w-])(?:${Object.keys(options.colors).join("|")})(?![\\w-])`, "gi");
+  const withColors = (value: string) => value.replace(COLORS, (found) => options.colors[found.toLowerCase()] ?? found);
   function change(property: string, value: string, around: () => string[] = () => []): string | undefined {
     if (property.startsWith("--")) return variable(property, value);
     if (HAS_COLORS.test(property)) {
-      const changed = value.replace(COLORS, (found) => options.colors[found.toLowerCase()] ?? found);
+      const changed = withColors(value);
       return changed === value || around().some((rule) => FORCED_COLORS.test(rule)) ? undefined : changed;
     }
     switch (property) {
@@ -351,7 +352,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     let at = parts.findIndex(isWidth);
     if (at < 0) at = parts.findIndex((part) => /^var\(/i.test(part));
     const width = get("-webkit-text-stroke-width").trim() || parts[at];
-    const color = get("-webkit-text-stroke-color").trim() || parts.filter((_, i) => i !== at).join(" ") || "currentcolor";
+    const color = withColors(get("-webkit-text-stroke-color").trim() || parts.filter((_, i) => i !== at).join(" ") || "currentcolor");
     const fill = (get("-webkit-text-fill-color") || get("color")).trim();
     const isNone = !width || WIDE.test(width) || (/^[\d.]/.test(width) && !parseFloat(width));
     if (isNone || CLEAR.test(fill)) return undefined;
@@ -390,12 +391,16 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const addressIn = (part: string) => unescape(/^\s*url\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part)?.[2] ?? "");
   const nameOf = (family: string) => unescape(withoutComments(family).replace(/^(["'])([^]*)\1$/, "$2")).toLowerCase();
 
-  function fontKey(family: string, style: string, range: string): string {
+  /** A short name for a long text. */
+  const digest = (text: string) => ([...text].reduce((sum, char) => Math.imul(sum ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0).toString(36);
+
+  function fontKey(family: string, style: string, stretch: string, range: string): string {
     const ranges = split(range || "U+0-10FFFF", ",").map((part) => {
       const [, start = "", any = "", end = ""] = /^U\+([0-9a-f]*)(\?*)(?:-([0-9a-f]+))?$/i.exec(withoutComments(part)) ?? [];
       return [start + any.replaceAll("?", "0"), end || start + any.replaceAll("?", "f")].map((code) => parseInt(code, 16)).join("-");
     });
-    return [nameOf(family), withoutComments(style).toLowerCase() || "normal", ...ranges].join();
+    const [slant, width] = [style, stretch].map((text) => withoutComments(text).toLowerCase() || "normal");
+    return [nameOf(family), slant, width, digest(ranges.join())].join();
   }
 
   /**
@@ -446,7 +451,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     const src = get("src");
     if (!weight || !/url\(|local\(/i.test(src) || src.includes(options.boldNote)) return "";
     const files = split(src, ",").map(addressIn).filter((address) => address && !/^data:/i.test(address));
-    if (files.length) bolds.set(fontKey(get("font-family"), get("font-style"), get("unicode-range")), files.map((file) => withNote(file, noteFor(get("font-weight")))));
+    if (files.length) bolds.set(`${weight} ${fontKey(get("font-family"), get("font-style"), get("font-stretch"), get("unicode-range"))}`, files.map((file) => withNote(file, noteFor(get("font-weight")))));
     const others = declarations.filter(([property]) => !/^(?:src|font-weight)$/i.test(property)).map(([property, value]) => `${property}:${value}`);
     return `${prelude.trim()}{${[...others, `font-weight:${weight}`, `src:${source(src, get("font-weight"))}`].join(";")}}`;
   }
@@ -550,6 +555,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
 
   const sides = ["top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"].map((side) => `border-${side}-color`);
   const colored = ["color", "background-color", "background-image", ...sides, "outline-color", "box-shadow", "text-shadow", "text-decoration-color", "fill", "stroke"];
+  colored.push("accent-color", "caret-color", "column-rule-color", "filter", "stop-color", "text-emphasis-color", "-webkit-text-fill-color");
   const properties = new Set(["font-family", "hyphens", "appearance", "all", "text-rendering", "scrollbar-gutter", "-webkit-text-stroke-width", ...colored]);
   return { sheet, rule, weakest, value, companion, outline, shadows, around, plainCode, properties, source, boldWeight, isBoldVersion, noteFor, bolds, fontKey, families, plain, notePlain };
 }

@@ -287,6 +287,9 @@ export function pageOptions(extra: readonly string[] = [], folders: readonly str
 /** The fonts for a piece of text, as CSS: the one that it asks for, and what to fall back on. */
 type Stack = (name: Name) => string;
 
+/** What a drawing can be painted with, as attributes. */
+const PAINTS = ["color", "fill", "stroke", "stop-color"];
+
 /** The styles that every browser gives to pages without any, for what differs between systems. The page's own styles always win. */
 function baseSheet(stack: Stack): string {
   const stripe = (angle: number) =>
@@ -304,8 +307,10 @@ function baseSheet(stack: Stack): string {
   textarea, input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) { font-family: ${stack("mono")} }
   ${CODE} { --samepixels-code: ${stack("mono")}, monospace; --samepixels-plain: monospace }
   [text-rendering="geometricPrecision" i] { text-rendering: auto }
+  [style*="scrollbar-gutter" i] { scrollbar-gutter: auto !important }
+  ${Object.entries(COLORS).flatMap(([name, value]) => PAINTS.map((paint) => `:is(svg, svg *)[${paint}="${name}" i] { ${paint}: ${value} }`)).join("\n  ")}
   math { font-family: ${stack("math")}, math }
-  [style*="text-stroke"] { -webkit-text-stroke-width: var(--samepixels-stroke, revert-layer) !important }
+  [style*="text-stroke" i] { -webkit-text-stroke-width: var(--samepixels-stroke, revert-layer) !important }
   :is(audio, video)::-webkit-media-controls-current-time-display { font-family: ${stack("sans")} }
   :is(audio, video)::-webkit-media-controls-time-remaining-display { font-family: ${stack("sans")} }
 
