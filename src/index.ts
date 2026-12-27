@@ -5,8 +5,11 @@ import { runtime } from "./page/runtime";
 import { describe, installedFonts } from "./report";
 import { BRIDGE, pageOptions, standInAt } from "./standins";
 
-/** What Chromium has to be started with. Without it, Linux moves letters to whole pixels. */
-export const launchArgs = ["--font-render-hinting=none"];
+/**
+ * What Chromium has to be started with. Without the first, Linux moves letters to whole pixels. Without the second, a Mac may draw
+ * with its graphics chip, which smooths edges in its own way.
+ */
+export const launchArgs = ["--font-render-hinting=none", "--disable-gpu"];
 
 export interface SamePixelsOptions {
   /**

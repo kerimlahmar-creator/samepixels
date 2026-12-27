@@ -1,0 +1,148 @@
+# samepixels
+
+**Playwright screenshots that match on macOS, Windows and Linux.**
+
+Take a screenshot on your Mac, and the test passes on Linux in CI. You need no Docker, no second set of screenshots and no higher threshold.
+
+<img src="docs/before-after.png" width="920" alt="The same page in six screenshots. With Playwright on its own, the ones from Windows and Linux differ from the one from macOS. With samepixels, all three are the same.">
+
+## Install
+
+```sh
+npm install --save-dev samepixels
+```
+
+Then change where `test` comes from:
+
+```diff
+-import { test, expect } from "@playwright/test";
++import { test, expect } from "samepixels";
+
+ test("home page", async ({ page }) => {
+   await page.goto("/");
+   await expect(page).toHaveScreenshot();
+ });
+```
+
+And take your screenshots once more, on any system:
+
+```sh
+npx playwright test --update-snapshots=all
+```
+
+They now have names without `darwin` or `linux` in them, because there is one set for everybody. You can delete the old ones.
+
+It works with Playwright 1.55 or newer, in Chromium. Tests in Firefox and WebKit run as if samepixels wasn't there.
+
+## How it works
+
+Chromium lets each system draw the letters on a page, and each one smooths, darkens and rounds them in its own way. But there is one kind of letter that Chromium draws itself: color glyphs, the kind that emoji are made of. So samepixels turns every font into a color font on its way to the page. The outlines stay the same, and so do kerning, ligatures and variable fonts. The color is that of the text.
+
+Pages also use fonts that come with the system. These get an open font instead, on every system:
+
+| Your CSS says | It gets |
+|---|---|
+| `Arial`, `Helvetica`, `Verdana`, `sans-serif` | Arimo |
+| `system-ui`, `-apple-system`, `Segoe UI` | Inter |
+| `Times New Roman`, `serif` | Tinos |
+| `Georgia` | Gelasio |
+| `Courier New`, `Menlo`, `Consolas`, `monospace` | Cousine |
+| `math` | STIX Two Math |
+| arrows, check marks and other symbols | DejaVu Sans |
+| emoji | Noto Color Emoji |
+
+Arimo, Tinos, Cousine and Gelasio have letters of the same widths as Arial, Times New Roman, Courier New and Georgia, so lines still break in the same places.
+
+A few other things differ between systems, and samepixels evens them out too: the arrow of a dropdown, the size of a text area, and the colors of the focus ring and of selected text. Automatic hyphens are off, because each system puts them somewhere else.
+
+This all happens in the test's browser. Your site doesn't change, and samepixels leaves no trace in the page's HTML.
+
+## What your screenshots no longer show
+
+A screenshot shows your layout, colors, images and web fonts. It doesn't show how your page looks in the fonts of a real Mac or Windows computer. If a test is about exactly that, switch samepixels off for it:
+
+```ts
+test.use({ samepixels: false });
+```
+
+## More languages
+
+The built-in fonts cover Latin, Greek, Cyrillic, Hebrew, Arabic, Armenian, Georgian and Lao. For others, name a font to fall back on. It can be a font file, or a stylesheet with `@font-face` rules, such as the ones from [Fontsource](https://fontsource.org):
+
+```ts
+// playwright.config.ts
+import { defineConfig } from "@playwright/test";
+import type { SamePixelsFixtures } from "samepixels";
+
+export default defineConfig<SamePixelsFixtures>({
+  use: {
+    samepixels: { fonts: ["@fontsource/noto-sans-jp/400.css", "@fontsource/noto-sans-jp/700.css"] },
+  },
+});
+```
+
+If a test fails, its report has an attachment called "samepixels" that says which text was still drawn with a font of that computer. You can also check this yourself:
+
+```ts
+import { installedFonts } from "samepixels";
+
+expect(await installedFonts(page)).toEqual([]);
+```
+
+## If you already have your own `test`
+
+```ts
+import { fixtures } from "samepixels";
+import { test as base } from "./my-fixtures";
+
+export const test = base.extend(fixtures);
+```
+
+And for a context that you make yourself:
+
+```ts
+import { launchArgs, samepixels } from "samepixels";
+
+const browser = await chromium.launch({ args: launchArgs });
+const context = await browser.newContext();
+await samepixels(context);
+```
+
+## What can still differ
+
+- Outlined text, made with `-webkit-text-stroke`
+- `<input type="datetime-local">`, which has a comma on some systems
+- Text that a web worker draws on a canvas
+- Text inside SVG images, unless their address ends in `.svg`
+- Browsers with a window, as with `--headed`
+
+And some things to know:
+
+- Everyone needs the same version of Playwright, because each one comes with its own version of Chromium. A lockfile takes care of that.
+- `toHaveCSS("font-family", …)` sees the names that samepixels adds.
+- Chromium makes text smaller if its font is `monospace` and nothing else. With samepixels it still does that for `<code>`, `<pre>` and the like, but not for other elements.
+- Playwright switches the browser's cache off, because samepixels changes what comes over the network.
+- On a laptop, most pages take 10 to 70 ms longer to load. A page with many emoji took 200 ms longer.
+
+Found a page that differs? Please [open an issue](https://github.com/kerimlahmar-creator/samepixels/issues) with a piece of its HTML.
+
+## Other ways to do this
+
+- **Docker** runs the same Linux browser everywhere. It also works for Firefox and WebKit, and nothing on the page changes. Everyone who takes screenshots needs Docker.
+- **One set of screenshots for each system** is what Playwright does by default. You take, review and store every picture several times.
+- **A higher threshold** hides the differences between systems, and also small mistakes that you want to find.
+- **Hosted services** draw your pages on their own computers. Most cost money above a certain number of screenshots.
+
+## Development
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+```
+
+The tests compare pages with web fonts, forms, charts, a code editor, SVG images, Bootstrap, Tailwind, Bulma, Pico and more. There is one set of screenshots, and [the workflow](.github/workflows/test.yml) checks it on Ubuntu, Windows and macOS.
+
+## License
+
+[MIT](LICENSE). The fonts are separate npm packages with their own licenses: DejaVu Sans has the Bitstream Vera license, and all others have the SIL Open Font License.

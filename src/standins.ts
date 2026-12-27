@@ -26,12 +26,12 @@ type Name = "sans" | "ui" | "serif" | "georgia" | "mono" | "math" | "symbols" | 
 
 const FOUR = ["400.css", "400-italic.css", "700.css", "700-italic.css"];
 const STAND_INS: Record<Name, StandIn> = {
-  sans: { package: "@fontsource/arimo", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
+  sans: { package: "@fontsource/arimo", sheets: FOUR, then: ["extra", "symbols", "ui", "emoji"] },
   ui: { package: "@fontsource-variable/inter", sheets: ["wght.css", "wght-italic.css"], then: ["sans", "extra", "symbols", "emoji"] },
-  serif: { package: "@fontsource/tinos", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
-  georgia: { package: "@fontsource/gelasio", sheets: FOUR, then: ["serif", "extra", "symbols", "emoji"] },
-  mono: { package: "@fontsource/cousine", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
-  math: { package: "@fontsource/stix-two-math", sheets: ["400.css"], then: ["serif", "extra", "symbols", "emoji"] },
+  serif: { package: "@fontsource/tinos", sheets: FOUR, then: ["extra", "symbols", "ui", "emoji"] },
+  georgia: { package: "@fontsource/gelasio", sheets: FOUR, then: ["serif", "extra", "symbols", "ui", "emoji"] },
+  mono: { package: "@fontsource/cousine", sheets: FOUR, then: ["extra", "symbols", "ui", "emoji"] },
+  math: { package: "@fontsource/stix-two-math", sheets: ["400.css"], then: ["serif", "extra", "symbols", "ui", "emoji"] },
   symbols: { package: "@fontsource/dejavu-sans", sheets: ["400.css", "700.css"], then: ["emoji"] },
   emoji: { package: "@fontsource/noto-color-emoji", sheets: ["400.css"], then: [] },
 };
