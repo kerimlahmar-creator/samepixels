@@ -135,7 +135,7 @@ And some things to know:
 - If a test file has `test.use({ launchOptions })`, add the `launchArgs` that samepixels exports to its `args`. In your config, that happens by itself.
 - `toHaveCSS("font-family", …)` sees the names that samepixels adds, and so does a script that reads the rules of a stylesheet.
 - samepixels changes what comes over the network, and that makes Playwright switch the browser's cache off and answer CORS preflight requests itself. Requests with `__samepixels__` in their address are for its own fonts.
-- On a laptop, most pages take 10 to 100 ms longer to load. Our test pages with many emoji, or with text in SVG images, take about 230 ms longer.
+- On a laptop, most pages take 10 to 100 ms longer to load. Our test pages with many emoji, or with text in SVG images, take 200 to 350 ms longer.
 
 Found a page that differs? Please [open an issue](https://github.com/kerimlahmar-creator/samepixels/issues) with a piece of its HTML.
 
