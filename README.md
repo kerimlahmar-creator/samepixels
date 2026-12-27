@@ -53,7 +53,7 @@ Pages also use fonts that come with the system. These get an open font instead, 
 
 Arimo, Tinos, Cousine and Gelasio have letters of the same widths as Arial, Times New Roman, Courier New and Georgia, so lines still break in the same places.
 
-A few other things differ between systems, and samepixels evens them out too: the arrow of a dropdown, the size of a text area, and the colors of the focus ring and of selected text. Automatic hyphens are off, because each system puts them somewhere else.
+A few other things differ between systems, and samepixels evens them out too: the arrow of a dropdown, the size of a text area, the space that `scrollbar-gutter` keeps free, and the colors of the focus ring, of selected text and of CSS names such as `Highlight`. Automatic hyphens are off, because each system puts them somewhere else.
 
 This all happens in the test's browser, so your site doesn't change.
 
@@ -122,11 +122,11 @@ If your `test` still comes from `@playwright/test`, screenshots of this context 
 
 ## What can still differ
 
-- `<input type="datetime-local">`, which has a comma on some systems
+- `<input type="datetime-local">`, which has a comma on some systems, and `<input type="month">` before Playwright 1.57
 - Text that a web worker draws on a canvas
 - Text inside SVG images, unless their address ends in `.svg`
 - Times in the computer's own time zone, unless you set Playwright's `timezoneId`
-- Pages that ask which system they are on, for example to show ⌘ or Ctrl
+- Pages that ask which system they are on, for example to show ⌘ or Ctrl. If they look at the user agent, `...devices["Desktop Chrome"]` from Playwright gives everyone the same one
 - Browsers with a window, as with `--headed`
 
 And some things to know:
@@ -135,7 +135,7 @@ And some things to know:
 - If a test file has `test.use({ launchOptions })`, add the `launchArgs` that samepixels exports to its `args`. In your config, that happens by itself.
 - `toHaveCSS("font-family", …)` sees the names that samepixels adds, and so does a script that reads the rules of a stylesheet.
 - samepixels changes what comes over the network, and that makes Playwright switch the browser's cache off and answer CORS preflight requests itself. Requests with `__samepixels__` in their address are for its own fonts.
-- On a laptop, most pages take 10 to 70 ms longer to load. A page with many emoji took 200 ms longer.
+- On a laptop, most pages take 10 to 100 ms longer to load. Our test pages with many emoji, or with text in SVG images, take about 230 ms longer.
 
 Found a page that differs? Please [open an issue](https://github.com/kerimlahmar-creator/samepixels/issues) with a piece of its HTML.
 
