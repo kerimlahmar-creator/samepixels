@@ -147,6 +147,16 @@ test.describe("more fonts", () => {
   });
 });
 
+test("waits for fonts before it tells", async ({ page }) => {
+  await page.route("**/slow.woff2", async (route) => {
+    await new Promise((done) => setTimeout(done, 300));
+    await route.fulfill({ path: `.${FONT}` });
+  });
+  await page.goto("/pages/system.html");
+  await page.setContent(`<style>@font-face { font-family: Slow; src: url(http://localhost:4181/slow.woff2) }</style><p style="font-family: Slow">Slow → ✓ 😀</p>`);
+  expect(await installedFonts(page)).toEqual([]);
+});
+
 test("tells which text needs a font of this computer", async ({ page, context }) => {
   await page.goto("/pages/system.html");
   await page.setContent("<p>All fine</p><p>Some ภาษา here</p>");

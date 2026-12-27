@@ -1,8 +1,18 @@
 /** Finds out what still looks different on another computer, and why. */
-import type { BrowserContext, Page } from "@playwright/test";
+import type { BrowserContext, Frame, Page } from "@playwright/test";
+
+/** Fonts start to load when some text needs them, and then that text may turn out to need another one. */
+async function loadFonts(frame: Frame): Promise<void> {
+  const load = async () => {
+    do document.documentElement.getBoundingClientRect();
+    while (document.fonts.status === "loading" && (await document.fonts.ready));
+  };
+  await frame.evaluate(load).catch(() => undefined);
+}
 
 /** The text on a page that is drawn with fonts of this computer, because no other font has all of its characters. */
 export async function installedFonts(page: Page): Promise<{ font: string; text: string }[]> {
+  await Promise.race([Promise.all(page.frames().map(loadFonts)), new Promise((done) => setTimeout(done, 5000).unref())]);
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("DOM.enable");
