@@ -134,7 +134,7 @@ export function standInFile(file: string, bold = false): Buffer | undefined {
 
 type Range = [first: number, last: number];
 
-const readRanges = (text: string): Range[] =>
+export const readRanges = (text: string): Range[] =>
   text.split(",").map((part) => {
     const [first = 0, last = first] = part.trim().slice(2).split("-").map((code) => parseInt(code, 16));
     return [first, last];

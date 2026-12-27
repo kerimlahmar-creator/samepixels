@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" font-family="Arial, 'Segoe UI'">
+  <style><![CDATA[
+    .mono > tspan { font: bold 14px Menlo, monospace; fill: #c33 }
+    @media (min-width: 0) { .big { font-family: "Helvetica Neue"; font-weight: 700 } }
+  ]]></style>
+  <text x="10" y="30" font-size="20" class="big">A chart &amp; its title</text>
+  <text x="10" y="55" font-size="14">Arial → ✓ 😀 Ω <tspan font-style="italic">italic</tspan></text>
+  <text x="10" y="80" class="mono"><tspan>bold.code()</tspan></text>
+  <text x="10" y="105" style="font-size: 16px; font-family: Georgia, serif">Georgia, “quoted”</text>
+</svg>

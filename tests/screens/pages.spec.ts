@@ -1,6 +1,6 @@
 import { expect, installedFonts, samepixels, test } from "samepixels";
 
-for (const name of ["system", "forms", "scripts", "webfonts"]) {
+for (const name of ["system", "forms", "scripts", "webfonts", "images"]) {
   test(name, async ({ page }) => {
     await page.goto(`/pages/${name}.html`);
     if (name === "scripts") await page.locator("[data-done]").waitFor();

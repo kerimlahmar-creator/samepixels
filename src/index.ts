@@ -16,10 +16,17 @@ export interface SamePixelsOptions {
   fonts?: string[];
 }
 
-/** Makes the pages of a browser context look the same on every system. Call it before opening any. */
-export async function samepixels(context: BrowserContext, { fonts = [] }: SamePixelsOptions = {}): Promise<Network> {
+/**
+ * Makes the pages of a browser context look the same on every system, for tests that make their own contexts. Call it before opening
+ * any pages, in a browser that was started with `launchArgs`.
+ */
+export async function samepixels(context: BrowserContext, options?: SamePixelsOptions): Promise<void> {
+  await start(context, options);
+}
+
+async function start(context: BrowserContext, { fonts = [] }: SamePixelsOptions = {}): Promise<Network> {
   const page = pageOptions(fonts);
-  const network = await changeNetwork(context, page.css);
+  const network = await changeNetwork(context, page);
   await context.exposeFunction(BRIDGE, (files: string[]) => files.map((file) => standInAt(file)?.toString("base64")));
   await context.addInitScript({ content: `(${runtime.toString()})(${JSON.stringify(page)}, ${cssRewriter.toString()});` });
   return network;
@@ -45,7 +52,7 @@ export const fixtures: Fixtures<Own, {}, PlaywrightTestArgs & PlaywrightTestOpti
 
   context: async ({ context, samepixels: options, browserName }, use, testInfo) => {
     if (!options || browserName !== "chromium") return use(context);
-    const { problems } = await samepixels(context, options);
+    const { problems } = await start(context, options);
     await use(context);
     if (testInfo.status === testInfo.expectedStatus) return;
     const report = await describe(context, problems);

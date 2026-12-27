@@ -1,11 +1,13 @@
-/** Changes fonts and stylesheets on their way from the network to the page. */
+/** Changes fonts, stylesheets and SVG images on their way from the network to the page. */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Request, Route, Worker } from "@playwright/test";
 import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
 import { convertFont } from "./font/convert";
+import type { PageOptions } from "./page/runtime";
 import { BOLD_NOTE, NOTE, PATH, standInFile } from "./standins";
+import { changeImage } from "./svg";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
 type Matcher = Parameters<BrowserContext["route"]>[0];
@@ -21,7 +23,7 @@ export interface Network {
   problems: Map<string, string>;
 }
 
-export async function changeNetwork(context: BrowserContext, css: CssOptions): Promise<Network> {
+export async function changeNetwork(context: BrowserContext, page: PageOptions): Promise<Network> {
   const problems = new Map<string, string>();
   /** The fonts as they came from the network. A test may have answered them itself, and only once. */
   const originals = new Map<string, Buffer>();
@@ -47,8 +49,10 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
       if (bold) headers["access-control-allow-origin"] ??= "*";
       await route.fulfill({ status: 200, headers: { ...headers, "content-type": "font/ttf" }, body: convert(url, body, bold) });
     } else {
+      const isSheet = request.resourceType() === "stylesheet";
       const text = decode(body, headers["content-type"]);
-      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "text/css; charset=utf-8" }, body: changeSheet(text, css, embed) });
+      headers["content-type"] = `${isSheet ? "text/css" : "image/svg+xml"}; charset=utf-8`;
+      await route.fulfill({ status: 200, headers, body: isSheet ? changeSheet(text, page.css, embed) : changeImage(text, page, embed) });
     }
   }
 
@@ -188,6 +192,7 @@ const isFile = (request: Request) => request.url().startsWith("file:");
 function needsChange(request: Request): boolean {
   const type = request.resourceType();
   if (type === "font") return true;
+  if (type === "image") return /^[^?#]*\.svg(?:[?#]|$)/i.test(request.url());
   // A stylesheet from another site may come with a checksum, and then it has to stay as it is. The page can change that kind later.
   return type === "stylesheet" && !request.headers()["origin"];
 }
