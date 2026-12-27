@@ -3,6 +3,10 @@ import { u16 } from "./bytes";
 
 export const MARK = "samepixels-";
 
+const WIDE_MARK = u16([...Buffer.from(MARK, "latin1")]);
+
+export const isMarked = (table: Buffer | undefined): boolean => !!table && (table.includes(WIDE_MARK) || table.includes(MARK, 0, "latin1"));
+
 const POSTSCRIPT_NAME = 6;
 const LONGEST = 63;
 
@@ -18,7 +22,7 @@ export function markName(table: Buffer): Buffer {
     if (id !== POSTSCRIPT_NAME || end - strings > 0xffff) continue;
     const isWide = platform !== 1; // everyone but the old Macintosh platform writes two bytes for a letter
     const old = table.subarray(strings + offset, strings + offset + length);
-    const mark = isWide ? u16(...Buffer.from(MARK, "latin1")) : Buffer.from(MARK, "latin1");
+    const mark = isWide ? WIDE_MARK : Buffer.from(MARK, "latin1");
     const name = Buffer.concat([mark, old]).subarray(0, isWide ? 2 * LONGEST : LONGEST);
     out.writeUInt16BE(name.length, entry + 8);
     out.writeUInt16BE(end - strings, entry + 10);

@@ -13,7 +13,7 @@ import { addVariations, type CharacterMap, readCharacterMap, writeCharacterMap }
 import { colorTables } from "./colr";
 import { type Font, readFont, writeFont } from "./file";
 import { addFirstRule, replaceGlyphs } from "./gsub";
-import { markName } from "./name";
+import { isMarked, markName } from "./name";
 
 /** Instructions for fitting letters to whole pixels. Color glyphs don't use them. */
 const HINTING = ["cvt ", "cvar", "fpgm", "prep", "gasp", "hdmx", "LTSH", "VDMX"];
@@ -31,16 +31,23 @@ const BOLD = 1 / 36;
 
 /** Returns undefined for a font that is made of color glyphs already, such as an emoji font. */
 export function convertFont(file: Buffer, bold = false): Buffer | undefined {
-  const font = readFont(file);
-  if (COLOR.some((name) => font.tables[name])) return undefined;
-  return writeFont(paintEveryGlyph(font, bold));
+  const { flavor, tables } = readFont(file);
+  const { COLR, head, name } = tables;
+  if (COLR && head && bold && isMarked(name)) {
+    // One of ours, which comes back because a test has recorded it. That can still become bold.
+    return writeFont({ flavor, tables: { ...tables, ...colorTables(COLR.readUInt32BE(34), boldnessOf(head)) } });
+  }
+  if (COLOR.some((name) => tables[name])) return undefined;
+  return writeFont(paintEveryGlyph({ flavor, tables }, bold));
 }
+
+const boldnessOf = (head: Buffer) => head.readUInt16BE(18) * BOLD;
 
 export function paintEveryGlyph({ flavor, tables: old }: Font, bold = false): Font {
   for (const name of ["OS/2", "cmap", "head", "hhea", "hmtx", "maxp", "post"]) {
     if (!old[name]) throw new Error(`the font has no "${name}" table`);
   }
-  const boldness = bold ? old["head"]!.readUInt16BE(18) * BOLD : 0;
+  const boldness = bold ? boldnessOf(old["head"]!) : 0;
   const tables: Font["tables"] = { ...old, ...colorTables(old["maxp"]!.readUInt16BE(4), boldness) };
   for (const name of [...HINTING, SIGNATURE]) delete tables[name];
   for (const name of ["OS/2", "head", "hhea", "maxp"]) tables[name] = Buffer.from(tables[name]!);

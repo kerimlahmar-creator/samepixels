@@ -15,14 +15,31 @@ for (const name of ["system", "forms"]) {
 }
 
 test("changes fonts that a test answers itself", async ({ page }) => {
-  await page.route("**/mine.woff2", (route) => route.fulfill({ path: `.${FONT}`, contentType: "font/woff2" }));
+  const seen: string[] = [];
+  const answer: Parameters<typeof page.route>[1] = (route, request) => {
+    seen.push(request.url(), route.request().url());
+    return route.fulfill({ path: `.${FONT}`, contentType: "font/woff2" });
+  };
+  await page.route("**/glob.woff2", answer);
+  await page.route("/query.woff2?v=2", answer);
+  await page.route(/regex\.woff2$/, answer);
+  await page.route(({ pathname }) => pathname === "/function.woff2", answer);
   await page.route("**/continued.woff2", (route) => route.continue({ url: `http://localhost:4181${FONT}` }));
+  await page.route("**/fetched.{woff,woff2}", async (route) => route.fulfill({ response: await route.fetch({ url: `http://localhost:4181${FONT}` }) }));
+  await page.route("**/never.woff2", (route) => route.abort());
   await page.goto("/pages/system.html");
-  await page.setContent(`<style>
-    @font-face { font-family: Mine; src: url(http://localhost:4181/mine.woff2) }
-    @font-face { font-family: Continued; src: url(http://localhost:4181/continued.woff2) }
-  </style><p style="font: 20px Mine">Mine</p><p style="font: 20px Continued">Continued</p>`);
-  await expect(page).toHaveScreenshot("routes.png", { clip: { x: 0, y: 0, width: 200, height: 120 } });
+  const names = ["glob.woff2", "query.woff2?v=2", "regex.woff2", "function.woff2", "continued.woff2", "fetched.woff2", "never.woff2"];
+  const line = (name: string, i: number) => `
+    <style>@font-face { font-family: Font${i}; src: url(http://localhost:4181/${name}) }</style>
+    <p style="margin: 0; font: 20px/28px Font${i}, Arial">${name}, <b>bold</b></p>`;
+  await page.setContent(names.map(line).join(""));
+  await expect(page).toHaveScreenshot("routes.png", { clip: { x: 0, y: 0, width: 300, height: 210 } });
+  expect([...new Set(seen)].sort()).toEqual(["function.woff2", "glob.woff2", "query.woff2?v=2", "regex.woff2"].map((name) => `http://localhost:4181/${name}`));
+
+  await page.unroute(/regex\.woff2$/);
+  await page.unroute("**/glob.woff2", answer);
+  const load = (name: string) => page.evaluate((name) => fetch(`/${name}`).then(({ ok }) => ok), name);
+  expect([await load("glob.woff2"), await load("regex.woff2"), await load("function.woff2")]).toEqual([false, false, true]);
 });
 
 test("a page with a strict security policy", async ({ page }) => {
@@ -39,6 +56,22 @@ test("a page with a strict security policy", async ({ page }) => {
   await expect(page).toHaveScreenshot("strict.png", { clip: { x: 0, y: 0, width: 300, height: 120 } });
   expect(await installedFonts(page)).toEqual([]);
   expect(complaints.length).toBeLessThanOrEqual(1);
+});
+
+test("a service worker that answers everything", async ({ page, context }) => {
+  await page.goto("/pages/worker.html");
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  const picture = { clip: { x: 0, y: 0, width: 300, height: 90 } };
+  await expect(page).toHaveScreenshot("worker.png", picture);
+  for (let visit = 0; visit < 2; visit++) {
+    await page.reload();
+    expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+    await expect(page).toHaveScreenshot("worker.png", picture);
+    expect(await installedFonts(page)).toEqual([]);
+  }
+  await context.setOffline(true);
+  await page.reload();
+  expect(await page.evaluate(() => document.fonts.load("20px Linked").then(({ length }) => length))).toBeGreaterThan(0);
 });
 
 test("a stylesheet with a checksum", async ({ page }) => {

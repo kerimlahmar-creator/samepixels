@@ -2,10 +2,10 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type { BrowserContext, Page, Request, Route } from "@playwright/test";
+import type { BrowserContext, Page, Request, Route, Worker } from "@playwright/test";
 import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
 import { convertFont } from "./font/convert";
-import { NOTE, PATH, standInFile } from "./standins";
+import { BOLD_NOTE, NOTE, PATH, standInFile } from "./standins";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
 type Matcher = Parameters<BrowserContext["route"]>[0];
@@ -92,28 +92,36 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
     if (!wrapped) {
       wrapped = (route, request) => {
         if (request.url().includes(PATH)) return route.fallback(); // nothing that a test should have to know about
-        return handler(needsChange(request) ? passThrough(route) : route, request);
+        if (!needsChange(request)) return handler(route, request);
+        const changed = passThrough(route);
+        return handler(changed, changed.request());
       };
       handlers.set(handler, wrapped);
     }
     return wrapped;
   }
-  const passThrough = (route: Route): Route =>
-    new Proxy(route, {
-      get(target, property) {
-        if (property === "continue") return (options?: Parameters<Route["fallback"]>[0]) => target.fallback(options);
-        if (property === "fulfill") return (options: Fulfillment = {}) => answer(target, options);
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function" ? (value.bind(target) as unknown) : value;
-      },
+
+  function passThrough(route: Route): Route {
+    const address = route.request().url();
+    const url = address.replace(NOTE, "");
+    const isBold = url !== address;
+    const request = isBold ? replace(route.request(), { url: () => url }) : route.request();
+    const fallback: Route["fallback"] = (options) => route.fallback(isBold && options?.url ? { ...options, url: noted(options.url) } : options);
+    return replace(route, {
+      request: () => request,
+      fetch: (options) => route.fetch({ url, ...options }),
+      fulfill: (options = {}) => answer(route, options),
+      continue: fallback,
+      fallback,
     });
+  }
 
   const { route: nativeRoute } = context as Routed;
   const addOwn = () => nativeRoute.call(context, "**/*", own);
   function wrapRoutes(target: Routed): void {
     const { route, unroute, unrouteAll } = target;
-    target.route = (url, handler, options) => route.call(target, url, wrap(handler), options);
-    target.unroute = (url, handler) => unroute.call(target, url, handler && (handlers.get(handler) ?? handler));
+    target.route = (url, handler, options) => route.call(target, withNoted(url), wrap(handler), options);
+    target.unroute = (url, handler) => unroute.call(target, withNoted(url), handler && (handlers.get(handler) ?? handler));
     target.unrouteAll = async (options) => {
       await unrouteAll.call(target, options);
       if (target === (context as Routed)) await addOwn();
@@ -123,7 +131,56 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
   wrapRoutes(context as Routed);
   for (const page of context.pages()) wrapRoutes(page as Routed);
   context.on("page", (page: Page) => wrapRoutes(page as Routed));
+
+  // What a service worker answers itself never comes past here.
+  const letFontsPass = (worker: Worker) => void worker.evaluate(leaveFontsAlone, PATH).catch(() => undefined);
+  context.serviceWorkers().forEach(letFontsPass);
+  context.on("serviceworker", letFontsPass);
   return { problems };
+}
+
+interface FetchEvent {
+  request: globalThis.Request;
+  respondWith(answer: unknown): void;
+}
+/** Runs inside a service worker, and sends fonts to the network as if the worker wasn't there. Without a network, it may answer. */
+function leaveFontsAlone(path: string): void {
+  const { prototype } = (globalThis as unknown as { FetchEvent: { prototype: FetchEvent } }).FetchEvent;
+  const { respondWith } = prototype;
+  prototype.respondWith = function (this: FetchEvent, answer) {
+    const { destination, url } = this.request;
+    if (!url.includes(path) && (destination !== "font" || !navigator.onLine)) return respondWith.call(this, answer);
+    Promise.resolve(answer).catch(() => undefined);
+  };
+}
+
+/** An object that does some things in another way. */
+function replace<T extends object>(object: T, changes: Partial<T>): T {
+  return new Proxy(object, {
+    get(target, property) {
+      if (Object.hasOwn(changes, property)) return changes[property as keyof T];
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? (value.bind(target) as unknown) : value;
+    },
+  });
+}
+
+/** The address of the bold version of a font. */
+const noted = (url: string) => `${url}${url.includes("?") ? "&" : "?"}${BOLD_NOTE}`;
+
+const matchers = new Map<unknown, Matcher>();
+/** What a test wants to happen to a font should happen to its bold version too, which has a slightly longer address. */
+function withNoted(url: Matcher): Matcher {
+  if (!url) return url;
+  if (typeof url === "string") return `${url}{,?${BOLD_NOTE},&${BOLD_NOTE}}`;
+  const key = url instanceof RegExp ? String(url) : url;
+  let matcher = matchers.get(key);
+  if (!matcher) {
+    const matches = typeof url === "function" ? url : ({ href }: URL) => url.test(href);
+    matcher = (address: URL) => matches(new URL(address.href.replace(NOTE, "")));
+    matchers.set(key, matcher);
+  }
+  return matcher;
 }
 
 const isFile = (request: Request) => request.url().startsWith("file:");
