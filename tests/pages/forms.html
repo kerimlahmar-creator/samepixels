@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Form controls</title>
+<style>
+  body { margin: 16px; width: 760px; font: 15px/1.5 system-ui, sans-serif; }
+  .row { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+  .styled select { padding: 6px 10px; border: 1px solid #b8bcc6; border-radius: 8px; background: #f6f7f9; font: inherit; }
+  select.custom { appearance: none; padding: 6px 28px 6px 10px; border: 1px solid #446; border-radius: 6px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23446'/%3E%3C/svg%3E") no-repeat right 10px center; }
+  .column { display: flex; flex-direction: column; width: 240px; gap: 6px; }
+  .dark { color-scheme: dark; background: #1c1c1e; color: #eee; padding: 10px; }
+</style>
+<div class="row"><input value="A text box" /><input type="search" value="Search" /><input type="number" value="42" /><button>Button</button><input type="submit" value="Send" /></div>
+<div class="row"><select><option>Short</option><option>A much longer option</option></select><select disabled><option>Not now</option></select><select dir="rtl"><option>From the right</option></select><select size="3"><option>One</option><option selected>Two</option><option disabled>Three</option></select></div>
+<div class="row styled"><select><option>Styled by the page</option></select></div>
+<div class="row"><select class="custom"><option>Drawn by the page</option></select><select class="custom" style="appearance: auto"><option>Native after all</option></select></div>
+<div class="row"><textarea>A text area</textarea><textarea cols="30" rows="3" style="font: inherit">With the page's font</textarea></div>
+<div class="row"><div class="column"><select><option>Stretched</option></select><textarea>Stretched too</textarea></div><textarea style="width: 200px">200 px wide</textarea></div>
+<div class="row"><input type="checkbox" checked /><input type="checkbox" /><input type="radio" checked /><input type="radio" /><input type="range" /><progress value="0.4"></progress><meter value="0.6"></meter><input type="color" value="#3366cc" /></div>
+<div class="row"><input type="date" value="2026-12-26" /><input type="time" value="09:30" /><input type="month" value="2026-12" /><input type="week" value="2026-W52" /></div>
+<div class="row"><input type="file" /><input type="password" value="secret" /><input placeholder="Placeholder" autofocus /></div>
+<fieldset><legend>A group</legend><details open><summary>Details</summary>Some <mark>marked</mark> text</details></fieldset>
+<div class="dark row"><select><option>In the dark</option></select><input value="Text" /><button>Button</button><textarea rows="1">Text</textarea></div>

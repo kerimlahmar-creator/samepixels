@@ -1,0 +1,165 @@
+/** Changes fonts and stylesheets on their way from the network to the page. */
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import type { BrowserContext, Page, Request, Route } from "@playwright/test";
+import { type CssOptions, cssRewriter } from "./css/rewrite";
+import { convertFont } from "./font/convert";
+import { PATH, standInFile } from "./standins";
+
+type Handler = Parameters<BrowserContext["route"]>[1];
+type Matcher = Parameters<BrowserContext["route"]>[0];
+type Fulfillment = NonNullable<Parameters<Route["fulfill"]>[0]>;
+interface Routed {
+  route(url: Matcher, handler: Handler, options?: { times?: number }): Promise<unknown>;
+  unroute(url: Matcher, handler?: Handler): Promise<void>;
+  unrouteAll(options?: { behavior?: "wait" | "ignoreErrors" | "default" }): Promise<void>;
+}
+
+export interface Network {
+  /** Fonts that could not be converted, and why. */
+  problems: Map<string, string>;
+}
+
+export async function changeNetwork(context: BrowserContext, css: CssOptions): Promise<Network> {
+  const problems = new Map<string, string>();
+
+  /** Answers a request with a changed version of what it asked for. */
+  async function answer(route: Route, options: Fulfillment | undefined): Promise<void> {
+    const request = route.request();
+    if (options && (options.status ?? options.response?.status() ?? 200) !== 200) return route.fulfill(options);
+    const original = options ? await bodyOf(options) : undefined;
+    const response = options ? options.response : isFile(request) ? undefined : await route.fetch();
+    if (!options && response && !response.ok()) return route.fulfill({ response });
+
+    const body = original ?? (response ? await response.body() : await readFile(fileURLToPath(request.url())));
+    const headers = { ...response?.headers(), ...lowerCase(options?.headers) };
+    if (options?.contentType) headers["content-type"] = options.contentType;
+    delete headers["content-length"];
+    delete headers["content-encoding"];
+    if (request.resourceType() === "font") {
+      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "font/ttf" }, body: convert(request.url(), body) });
+    } else {
+      const text = decode(body, headers["content-type"]);
+      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "text/css; charset=utf-8" }, body: changeSheet(text, css) });
+    }
+  }
+
+  function convert(url: string, body: Buffer): Buffer {
+    try {
+      return convertOnce(body);
+    } catch (error) {
+      problems.set(url.startsWith("data:") ? "a font inside the page's CSS" : url, (error as Error).message);
+      return body;
+    }
+  }
+
+  const own: Handler = async (route, request) => {
+    try {
+      const { pathname } = new URL(request.url());
+      const at = pathname.indexOf(PATH);
+      if (at >= 0) {
+        const body = standInFile(decodeURIComponent(pathname.slice(at + PATH.length)));
+        const headers = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
+        await (body ? route.fulfill({ contentType: "font/ttf", headers, body }) : route.abort());
+      } else if (isOurs(request)) await answer(route, undefined);
+      else await route.fallback();
+    } catch {
+      // Either the page is gone, or the server can't be reached. The browser reports that better than we can.
+      await route.fallback().catch(() => undefined);
+    }
+  };
+
+  const handlers = new WeakMap<Handler, Handler>();
+  /** A test's own handlers come before ours, so whatever they answer has to pass through here as well. */
+  function wrap(handler: Handler): Handler {
+    let wrapped = handlers.get(handler);
+    if (!wrapped) {
+      wrapped = (route, request) => handler(isOurs(request) ? passThrough(route) : route, request);
+      handlers.set(handler, wrapped);
+    }
+    return wrapped;
+  }
+  const passThrough = (route: Route): Route =>
+    new Proxy(route, {
+      get(target, property) {
+        if (property === "continue") return (options?: Parameters<Route["fallback"]>[0]) => target.fallback(options);
+        if (property === "fulfill") return (options: Fulfillment = {}) => answer(target, options);
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? (value.bind(target) as unknown) : value;
+      },
+    });
+
+  const { route: nativeRoute } = context as Routed;
+  const addOwn = () => nativeRoute.call(context, "**/*", own);
+  function wrapRoutes(target: Routed): void {
+    const { route, unroute, unrouteAll } = target;
+    target.route = (url, handler, options) => route.call(target, url, wrap(handler), options);
+    target.unroute = (url, handler) => unroute.call(target, url, handler && (handlers.get(handler) ?? handler));
+    target.unrouteAll = async (options) => {
+      await unrouteAll.call(target, options);
+      if (target === (context as Routed)) await addOwn();
+    };
+  }
+  await addOwn();
+  wrapRoutes(context as Routed);
+  for (const page of context.pages()) wrapRoutes(page as Routed);
+  context.on("page", (page: Page) => wrapRoutes(page as Routed));
+  return { problems };
+}
+
+const isFile = (request: Request) => request.url().startsWith("file:");
+
+function isOurs(request: Request): boolean {
+  const type = request.resourceType();
+  if (type === "font") return true;
+  // A stylesheet from another site may come with a checksum, and then it has to stay as it is. The page can change that kind later.
+  return type === "stylesheet" && !request.headers()["origin"];
+}
+
+async function bodyOf({ body, json, path, response }: Fulfillment): Promise<Buffer | undefined> {
+  if (body !== undefined) return Buffer.from(body as string);
+  if (json !== undefined) return Buffer.from(JSON.stringify(json));
+  if (path !== undefined) return readFile(path);
+  return response ? undefined : Buffer.alloc(0);
+}
+
+const lowerCase = (headers: Record<string, string> = {}) =>
+  Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+
+const fonts = new Map<string, Buffer>();
+const ENOUGH = 200;
+
+/** Tests load the same few fonts again and again. */
+function convertOnce(file: Buffer): Buffer {
+  const key = createHash("sha1").update(file).digest("base64");
+  let font = fonts.get(key);
+  if (!font) {
+    font = convertFont(file) ?? file;
+    if (fonts.size >= ENOUGH) fonts.clear();
+    fonts.set(key, font);
+  }
+  return font;
+}
+
+function changeSheet(text: string, options: CssOptions): string {
+  const css = cssRewriter({ ...options, local: Object.fromEntries(Object.entries(options.local).map(([name, file]) => [name, PATH + file])) });
+  const changed = css.weakest(css.sheet(text));
+  const hidden = [...css.families].map((family) => {
+    const name = family.replace(/["\\]/g, "\\$&").replace(/\n/g, " ");
+    return `@font-face{font-family:"${name}";font-stretch:50%;unicode-range:U+10FFFE;src:url("${PATH}blank")}`;
+  });
+  // The empty layer at the end tells the page that this stylesheet is done.
+  return `${changed}\n${hidden.join("\n")}\n@layer samepixels{}`;
+}
+
+/** https://drafts.csswg.org/css-syntax/#input-byte-stream */
+function decode(body: Buffer, contentType = ""): string {
+  const named = /charset\s*=\s*"?([\w-]+)/i.exec(contentType)?.[1] ?? /^@charset "([^"]+)";/.exec(body.toString("latin1", 0, 100))?.[1];
+  const mark = body[0] === 0xfe && body[1] === 0xff ? "utf-16be" : body[0] === 0xff && body[1] === 0xfe ? "utf-16le" : body[0] === 0xef && body[1] === 0xbb ? "utf-8" : undefined;
+  try {
+    return new TextDecoder(mark ?? named ?? "utf-8").decode(body);
+  } catch {
+    return new TextDecoder().decode(body);
+  }
+}

@@ -1,0 +1,83 @@
+/** The table that says which glyph stands for which character. */
+import { u16, u32 } from "./bytes";
+
+export interface CharacterMap {
+  glyphs: Map<number, number>;
+  /** The part about variation selectors, for example the one that turns ❤ into ❤️. It is kept as it is. */
+  variations?: Buffer;
+}
+
+/** Best first: Windows and Unicode maps with every character, then those with the first 65,536, then symbol fonts. */
+const PREFERRED = ["3,10", "0,6", "0,4", "3,1", "0,3", "0,2", "0,1", "0,0", "3,0"];
+
+export function readCharacterMap(cmap: Buffer): CharacterMap | undefined {
+  const parts = new Map<string, number>();
+  for (let i = 0; i < cmap.readUInt16BE(2); i++) {
+    const entry = 4 + 8 * i;
+    parts.set(`${cmap.readUInt16BE(entry)},${cmap.readUInt16BE(entry + 2)}`, cmap.readUInt32BE(entry + 4));
+  }
+  const best = PREFERRED.find((kind) => parts.has(kind));
+  if (best === undefined || best === "3,0") return undefined; // symbol fonts have rules of their own
+  const glyphs = readGlyphs(cmap, parts.get(best)!);
+  if (!glyphs) return undefined;
+
+  const variations = parts.get("0,5");
+  return variations === undefined
+    ? { glyphs }
+    : { glyphs, variations: cmap.subarray(variations, variations + cmap.readUInt32BE(variations + 2)) };
+}
+
+function readGlyphs(cmap: Buffer, start: number): Map<number, number> | undefined {
+  const glyphs = new Map<number, number>();
+  const format = cmap.readUInt16BE(start);
+
+  if (format === 12) {
+    for (let i = 0; i < cmap.readUInt32BE(start + 12); i++) {
+      const group = start + 16 + 12 * i;
+      const [first, last, glyph] = [0, 4, 8].map((field) => cmap.readUInt32BE(group + field)) as [number, number, number];
+      if (last > 0x10ffff) throw new Error("the font's character table is broken");
+      for (let character = first; character <= last; character++) glyphs.set(character, glyph + character - first);
+    }
+    return glyphs;
+  }
+
+  if (format === 4) {
+    const count = cmap.readUInt16BE(start + 6) / 2;
+    const ends = start + 14;
+    const starts = ends + 2 * count + 2;
+    const deltas = starts + 2 * count;
+    const offsets = deltas + 2 * count;
+    for (let i = 0; i < count; i++) {
+      const last = cmap.readUInt16BE(ends + 2 * i);
+      const first = cmap.readUInt16BE(starts + 2 * i);
+      const delta = cmap.readUInt16BE(deltas + 2 * i);
+      const offset = cmap.readUInt16BE(offsets + 2 * i);
+      for (let character = first; character <= last && character < 0xffff; character++) {
+        let glyph = character;
+        if (offset) {
+          const at = offsets + 2 * i + offset + 2 * (character - first);
+          glyph = at + 2 <= cmap.length ? cmap.readUInt16BE(at) : 0;
+          if (!glyph) continue;
+        }
+        glyph = (glyph + delta) & 0xffff;
+        if (glyph) glyphs.set(character, glyph);
+      }
+    }
+    return glyphs;
+  }
+  return undefined;
+}
+
+export function writeCharacterMap({ glyphs, variations }: CharacterMap): Buffer {
+  const groups: [first: number, last: number, glyph: number][] = [];
+  for (const [character, glyph] of [...glyphs].sort(([a], [b]) => a - b)) {
+    const group = groups.at(-1);
+    if (group && character === group[1] + 1 && glyph === group[2] + character - group[0]) group[1] = character;
+    else groups.push([character, character, glyph]);
+  }
+  const main = Buffer.concat([u16(12, 0), u32(16 + 12 * groups.length, 0, groups.length), u32(...groups.flat())]);
+
+  if (!variations) return Buffer.concat([u16(0, 1, 3, 10), u32(12), main]);
+  const header = 4 + 2 * 8;
+  return Buffer.concat([u16(0, 2, 0, 5), u32(header + main.length), u16(3, 10), u32(header), main, variations]);
+}

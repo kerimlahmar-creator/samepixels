@@ -1,0 +1,9 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+private/
+PLAN.md
+CLAUDE.md
+.DS_Store
+*.tgz

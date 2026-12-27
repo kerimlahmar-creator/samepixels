@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>System fonts</title>
+<style>
+  @layer base { p { margin: 0 } }
+  body { margin: 16px; width: 760px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+  .a { font-family: Arial, sans-serif } .b { font: italic 15px/1.4 "Helvetica Neue", Helvetica, Arial } .c { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif }
+  .d { font-family: Georgia, "Times New Roman", serif } .e { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px } .f { font-family: system-ui; font-weight: 600 }
+  .g { font-family: Verdana } .h { font-family: "Proxima Nova", Tahoma, sans-serif; font-weight: bold } .i { --font-body: "SF Pro Text", system-ui; font-family: var(--font-body) }
+  .j { font-family: Impact } .k { font-family: var(--nope, Menlo, monospace) } .l { font: 700 18px serif }
+</style>
+<h1>Plain heading with no font</h1>
+<p>A paragraph without any CSS, in the browser's own font. <b>Bold</b>, <i>italic</i>, <code>code()</code>, <kbd>Ctrl</kbd>, <small>small</small>.</p>
+<div class="grid">
+  <p class="a">Arial, sans-serif: Hamburgefonstiv 0123</p><p class="b">Helvetica Neue shorthand: Hamburgefonstiv</p>
+  <p class="c">The usual system stack: Hamburgefonstiv</p><p class="d">Georgia: Hamburgefonstiv 0123</p>
+  <p class="e">const mono = [1, 2, 3].map(f);</p><p class="f">system-ui, semibold: Hamburgefonstiv</p>
+  <p class="g">Verdana alone: Hamburgefonstiv</p><p class="h">Missing font, then Tahoma, bold</p>
+  <p class="i">From a variable: Hamburgefonstiv</p><p class="j">Impact alone: Hamburgefonstiv</p>
+  <p class="k">From a fallback: Hamburgefonstiv</p><p class="l">Shorthand with a keyword</p>
+  <p style="font-family: cursive">Inline cursive</p><p style="font: 14px/1.5 monospace">Inline mono shorthand</p>
+  <p style="font-family: monospace">Inline monospace keeps 13 px</p><p><font face="Courier New">An old font element</font></p>
+</div>
+<p class="a">Emoji 😀 👍🏽 👩‍💻 🇺🇸 ❤️ ✅ 1️⃣ and symbols → ← ↗ ✓ ✗ ★ ☆ ● ■ ▲ ▼ ⌘ ⇧ ☰ ⋮ ∞ ≤ ≠ ─│┌ ♥ ✔</p>
+<p class="c">Žluťoučký kůň, Größe, Ελληνικά, Кириллица, Tiếng Việt, שלום</p>
+<pre>pre {
+  tab:	size;
+}</pre>
+<svg width="700" height="40"><text x="0" y="20" font-family="sans-serif" font-size="14">SVG text with an attribute</text><text x="300" y="20" style="font-family: system-ui; font-size: 14px">SVG text with a style</text></svg>
+<canvas id="c" width="700" height="30"></canvas>
+<script>
+  const context = document.getElementById("c").getContext("2d");
+  context.font = "16px system-ui";
+  context.fillText("Canvas text → ✓ 😀", 0, 20);
+  context.font = "italic 16px Georgia";
+  context.fillText("Canvas in Georgia", 300, 20);
+</script>
