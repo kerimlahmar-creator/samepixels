@@ -105,9 +105,11 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions, 
       const { pathname } = new URL(request.url());
       const at = pathname.indexOf(PATH);
       if (at >= 0) {
-        const body = ownFile(request, decodeURIComponent(pathname.slice(at + PATH.length)));
+        const path = decodeURIComponent(pathname.slice(at + PATH.length));
+        const body = ownFile(request, path);
         const headers = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
-        await (body ? route.fulfill({ contentType: "font/ttf", headers, body }) : route.abort());
+        if (body) await route.fulfill({ contentType: "font/ttf", headers, body });
+        else await (path === BOLD_NOW ? route.fulfill({ status: 204, headers }) : route.abort()); // nothing that a page has to complain about
       } else if (needsChange(request) && !isOffline) await answer(route, undefined);
       else await route.fallback();
     } catch {
