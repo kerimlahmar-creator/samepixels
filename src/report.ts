@@ -35,8 +35,12 @@ export async function installedFonts(page: Page): Promise<{ font: string; text: 
   }
 }
 
-/** What to tell someone whose test has failed, if there is anything. */
-export async function describe(context: BrowserContext, problems: Map<string, string>): Promise<string> {
+/** What to tell someone whose test has failed, if there is anything. A page that hangs must not make the test hang too. */
+export function describe(context: BrowserContext, problems: Map<string, string>): Promise<string> {
+  return Promise.race([look(context, problems), new Promise<string>((done) => setTimeout(done, 5000, "").unref())]);
+}
+
+async function look(context: BrowserContext, problems: Map<string, string>): Promise<string> {
   const lines = [...problems].map(([font, reason]) => `Not converted, so it may look different on other systems: ${font} (${reason})`);
   for (const page of context.pages()) {
     const found = await installedFonts(page).catch(() => []);

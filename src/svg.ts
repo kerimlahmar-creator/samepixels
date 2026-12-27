@@ -1,7 +1,7 @@
 /** Text in an SVG image can only use fonts that are inside the image, so this puts the ones that it needs there. */
 import { cssRewriter, type Embed } from "./css/rewrite";
 import type { PageFont, PageOptions } from "./page/runtime";
-import { BOLD_NOTE, readRanges, standInFile } from "./standins";
+import { readRanges, standInAt } from "./standins";
 
 const TEXT = /<(?:[\w-]+:)?(?:text|foreignObject)[\s>]/;
 const ROOT = /<(?:[\w-]+:)?svg(?=[\s>])[^>]*>/;
@@ -21,7 +21,7 @@ export function changeImage(svg: string, options: PageOptions, embed: Embed): st
     });
 
   const changed = svg
-    .replace(/(<(?:[\w-]+:)?style\b[^>]*>)([^]*?)(?=<\/)/gi, (_, start: string, text: string) => {
+    .replace(/(<(?:[\w-]+:)?style\b(?:[^>]*[^>/])?>)([^]*?)(?=<\/)/gi, (_, start: string, text: string) => {
       const plain = /^\s*<!\[CDATA\[([^]*)\]\]>\s*$/.exec(text)?.[1] ?? decode(text);
       return `${start}${encode(css.sheet(plain))}`;
     })
@@ -36,9 +36,7 @@ export function changeImage(svg: string, options: PageOptions, embed: Embed): st
     return readRanges(range ?? "U+0-10ffff").some(([first, last]) => relevant.some((character) => character >= first && character <= last));
   };
   const data = (source: number | string) => {
-    if (typeof source === "number") return options.data[source];
-    const [file, note] = source.split("?");
-    return standInFile(file!, note === BOLD_NOTE)?.toString("base64");
+    return typeof source === "number" ? options.data[source] : standInAt(source)?.toString("base64");
   };
   const rule = (family: string, source: number | string, rest: string) => `@font-face{font-family:${JSON.stringify(family)};${rest};src:url("data:font/ttf;base64,${data(source)}")}`;
   const fonts = [

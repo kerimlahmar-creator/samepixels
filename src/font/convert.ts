@@ -14,6 +14,7 @@ import { colorTables } from "./colr";
 import { type Font, readFont, writeFont } from "./file";
 import { addFirstRule, replaceGlyphs } from "./gsub";
 import { isMarked, markName } from "./name";
+import { heaviestOf, pinWeight } from "./weight";
 
 /** Instructions for fitting letters to whole pixels. Color glyphs don't use them. */
 const HINTING = ["cvt ", "cvar", "fpgm", "prep", "gasp", "hdmx", "LTSH", "VDMX"];
@@ -27,28 +28,44 @@ const LETTER_X = 0x78;
 const EMOJI_SELECTOR = 0xfe0f;
 
 /** How much thicker letters get if the browser has to make them bold, as a part of the font size. */
-const BOLD = 1 / 36;
+const BOLD = 1 / 30;
+const BOLD_WEIGHT = 700;
+/** From this weight on, browsers count a font as bold. */
+const BOLD_ENOUGH = 600;
+
+/** How bold a font is that has to become bold: what the page says, or "auto" if it doesn't say. */
+export type Bold = number | "auto";
 
 /** Returns undefined for a font that is made of color glyphs already, such as an emoji font. */
-export function convertFont(file: Buffer, bold = false): Buffer | undefined {
+export function convertFont(file: Buffer, bold?: Bold): Buffer | undefined {
   const { flavor, tables } = readFont(file);
   const { COLR, head, name } = tables;
-  if (COLR && head && bold && isMarked(name)) {
+  if (COLR && head && bold !== undefined && isMarked(name)) {
     // One of ours, which comes back because a test has recorded it. That can still become bold.
-    return writeFont({ flavor, tables: { ...tables, ...colorTables(COLR.readUInt32BE(34), boldnessOf(head)) } });
+    const same = { ...tables };
+    return writeFont({ flavor, tables: { ...same, ...colorTables(COLR.readUInt32BE(34), thicknessFor(same, bold)) } });
   }
   if (COLOR.some((name) => tables[name])) return undefined;
   return writeFont(paintEveryGlyph({ flavor, tables }, bold));
 }
 
-const boldnessOf = (head: Buffer) => head.readUInt16BE(18) * BOLD;
+/**
+ * Prepares a font for being bold, and says how much thicker it has to get. A variable font is bold enough by itself, unless the page
+ * says that it has one weight only.
+ */
+function thicknessFor(tables: Font["tables"], bold: Bold): number {
+  const heaviest = heaviestOf(tables);
+  const weight = bold === "auto" ? Math.min(heaviest ?? 400, BOLD_WEIGHT) : bold;
+  if (heaviest !== undefined) pinWeight(tables, weight);
+  return weight >= BOLD_ENOUGH ? 0 : tables["head"]!.readUInt16BE(18) * BOLD;
+}
 
-export function paintEveryGlyph({ flavor, tables: old }: Font, bold = false): Font {
+export function paintEveryGlyph({ flavor, tables: old }: Font, bold?: Bold): Font {
   for (const name of ["OS/2", "cmap", "head", "hhea", "hmtx", "maxp", "post"]) {
     if (!old[name]) throw new Error(`the font has no "${name}" table`);
   }
-  const boldness = bold ? boldnessOf(old["head"]!) : 0;
-  const tables: Font["tables"] = { ...old, ...colorTables(old["maxp"]!.readUInt16BE(4), boldness) };
+  const tables: Font["tables"] = { ...old };
+  Object.assign(tables, colorTables(old["maxp"]!.readUInt16BE(4), bold === undefined ? 0 : thicknessFor(tables, bold)));
   for (const name of [...HINTING, SIGNATURE]) delete tables[name];
   for (const name of ["OS/2", "head", "hhea", "maxp"]) tables[name] = Buffer.from(tables[name]!);
   if (tables["name"]) tables["name"] = markName(tables["name"]);
@@ -148,7 +165,10 @@ function addBoxes(tables: Font["tables"], boxes: { width: number; height: number
     outlines.push(data);
     end += data.length;
   };
+  const before = end;
   add(Buffer.alloc(-end & 3));
+  // Empty glyphs at the end have to stay empty, or the browser refuses the font.
+  for (let i = count - 1; i >= 0 && starts[i] === before; i--) starts[i] = end;
   for (const { width, height } of boxes) {
     starts.push(end);
     if (height) add(outlineOfBox(width, height));

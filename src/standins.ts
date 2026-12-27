@@ -2,16 +2,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tagAt, u16, u32 } from "./font/bytes";
-import { convertFont } from "./font/convert";
+import { type Bold, convertFont } from "./font/convert";
 import { type Font, readFont, writeFont } from "./font/file";
 import { type CssOptions, cssRewriter } from "./css/rewrite";
 import type { PageFont, PageOptions } from "./page/runtime";
 
 /** The add-on answers requests for this path itself. */
 export const PATH = "/__samepixels__/";
-/** What the address of a font ends with if the page needs a bold version of it. */
+/** What the address of a font ends with if the page needs a bold version of it, followed by how bold it is now, such as "=400". */
 export const BOLD_NOTE = "samepixels-bold";
-export const NOTE = new RegExp(`[?&]${BOLD_NOTE}(?=#|$)`);
+export const NOTE = new RegExp(`[?&]${BOLD_NOTE}=(\\w+)(?=#|$)`);
+/** The weight in such a note, for "convertFont". */
+export const boldFrom = (address: string): Bold | undefined => {
+  const weight = NOTE.exec(address)?.[1];
+  return weight === undefined || weight === "auto" ? weight : Number(weight);
+};
 /** The name of a function that pages can call to get fonts, for the few that may not load any. */
 export const BRIDGE = "__samepixels__";
 
@@ -68,6 +73,9 @@ const NAMES: Record<Name, string> = {
 /** The names that Chromium itself falls back on. They get real fonts, for text that nothing else reaches. */
 const BUILT_IN: Record<string, Name> = { Arial: "sans", Times: "serif", "Times New Roman": "serif" };
 
+/** What the browser says if a page asks for the font of text without one. */
+const ALIASES: Partial<Record<Name, string>> = { sans: "Arial", serif: '"Times New Roman"', mono: "monospace" };
+
 const CODE = "code, kbd, listing, plaintext, pre, samp, tt, xmp";
 
 interface Face {
@@ -100,8 +108,8 @@ function facesOf(sheet: string): Face[] {
 }
 
 /** One of the fonts that the user wants to fall back on: a font file, or a stylesheet with several. */
-function facesOfExtra(name: string): Face[] {
-  const file = existsSync(name) ? resolve(name) : require.resolve(name, { paths: [process.cwd()] });
+function facesOfExtra(name: string, folders: readonly string[]): Face[] {
+  const file = folders.map((folder) => resolve(folder, name)).find((path) => existsSync(path)) ?? packaged(name, folders);
   if (file.endsWith(".css")) return facesOf(file);
   const { tables } = readFont(readFileSync(file));
   const os2 = tables["OS/2"];
@@ -115,10 +123,18 @@ function facesOfExtra(name: string): Face[] {
   return [{ file: nameOf(file), weight, style: os2.readUInt16BE(62) & 1 ? "italic" : "normal", range: "U+0-10ffff", isLatin: false }];
 }
 
+function packaged(name: string, folders: readonly string[]): string {
+  try {
+    return require.resolve(name, { paths: [...folders] });
+  } catch {
+    throw new Error(`samepixels can't find the font "${name}". It is neither a file in ${folders.join(" or ")}, nor part of an installed package.`);
+  }
+}
+
 const converted = new Map<string, Buffer>();
 
 /** One of the stand-ins' font files, converted, or the font that hides others. */
-export function standInFile(file: string, bold = false): Buffer | undefined {
+export function standInFile(file: string, bold?: Bold): Buffer | undefined {
   const path = paths.get(file);
   if (!path && file !== "blank") return undefined;
   const key = `${path} ${bold}`;
@@ -168,8 +184,7 @@ function emojiRanges(): Range[] {
 
 /** The same for an address that a page asks for, or undefined if it isn't one of ours. */
 export function standInAt(address: string): Buffer | undefined {
-  const file = address.replace(NOTE, "");
-  return standInFile(file, file !== address);
+  return standInFile(address.replace(NOTE, ""), boldFrom(address));
 }
 
 /** A font without a single letter. */
@@ -191,9 +206,12 @@ function blankFont(): Buffer {
 
 const prepared = new Map<string, PageOptions>();
 
-/** Everything that a page needs to know about the stand-ins. The user can add fonts for characters that none of them has. */
-export function pageOptions(extra: readonly string[] = []): PageOptions {
-  const key = JSON.stringify(extra);
+/**
+ * Everything that a page needs to know about the stand-ins. The user can add fonts for characters that none of them has, whose paths
+ * start in one of the folders.
+ */
+export function pageOptions(extra: readonly string[] = [], folders: readonly string[] = [process.cwd()]): PageOptions {
+  const key = JSON.stringify([extra, folders]);
   const known = prepared.get(key);
   if (known) return known;
 
@@ -238,15 +256,15 @@ export function pageOptions(extra: readonly string[] = []): PageOptions {
     boldNote: BOLD_NOTE,
     code: CODE,
   };
-  const { boldWeight } = cssRewriter(css, String);
-  for (const { file, weight, style, range } of extra.flatMap(facesOfExtra)) {
+  const { boldWeight, noteFor } = cssRewriter(css, String);
+  for (const { file, weight, style, range } of extra.flatMap((name) => facesOfExtra(name, folders))) {
     const face = { family: family("extra"), style, range };
     fonts.push({ ...face, source: file, weight });
     const bold = boldWeight(weight);
-    if (bold) fonts.push({ ...face, source: `${file}?${BOLD_NOTE}`, weight: bold });
+    if (bold) fonts.push({ ...face, source: `${file}?${noteFor(weight)}`, weight: bold });
   }
 
-  const options = { css, data, fonts, blank: embed("blank"), base: baseSheet(stack), path: PATH, bridge: BRIDGE };
+  const options = { css, data, fonts, blank: embed("blank"), base: baseSheet(stack), path: PATH, bridge: BRIDGE, aliases: ALIASES };
   prepared.set(key, options);
   return options;
 }
@@ -260,14 +278,18 @@ function baseSheet(stack: Stack): string {
     `linear-gradient(${angle}deg, transparent calc(50% - 1.35px), currentColor calc(50% - .65px) calc(50% + .65px), transparent calc(50% + 1.35px))`;
   return `
 @property --samepixels-code { syntax: "*"; inherits: false }
+@property --samepixels-plain { syntax: "*"; inherits: false }
+@property --samepixels-measuring { syntax: "*"; inherits: false }
 @property --samepixels-native { syntax: "*"; inherits: false }
 @property --samepixels-appearance { syntax: "*"; inherits: false }
+@property --samepixels-stroke { syntax: "*"; inherits: false }
 @layer samepixels {
   :root { font-family: ${stack("serif")} }
   button, input, select, ::file-selector-button { font-family: ${stack("sans")} }
   textarea, input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) { font-family: ${stack("mono")} }
-  ${CODE} { --samepixels-code: ${stack("mono")}, monospace }
+  ${CODE} { --samepixels-code: ${stack("mono")}, monospace; --samepixels-plain: monospace }
   math { font-family: ${stack("math")}, math }
+  [style*="text-stroke"] { -webkit-text-stroke-width: var(--samepixels-stroke, revert-layer) !important }
   :is(audio, video)::-webkit-media-controls-current-time-display { font-family: ${stack("sans")} }
   :is(audio, video)::-webkit-media-controls-time-remaining-display { font-family: ${stack("sans")} }
 
@@ -285,9 +307,9 @@ function baseSheet(stack: Stack): string {
     --samepixels-end: var(--samepixels-native) 16px;
     --samepixels-arrow-image: var(--samepixels-native) ${stripe(45)}, ${stripe(-45)};
     --samepixels-arrow-position: var(--samepixels-native) right 7px top calc(50% - .5px), right 3px top calc(50% - .5px);
-    --samepixels-arrow-size: var(--samepixels-native) 5px 5px;
-    --samepixels-arrow-repeat: var(--samepixels-native) no-repeat;
-    --samepixels-arrow-origin: var(--samepixels-native) border-box;
+    --samepixels-arrow-size: var(--samepixels-native) 5px 5px, 5px 5px;
+    --samepixels-arrow-repeat: var(--samepixels-native) no-repeat, no-repeat;
+    --samepixels-arrow-origin: var(--samepixels-native) border-box, border-box;
     --samepixels-line: var(--samepixels-native) normal;
     appearance: var(--samepixels-appearance, none) !important;
     background-color: var(--samepixels-color, revert-layer);

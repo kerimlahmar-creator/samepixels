@@ -1,7 +1,7 @@
 import { devices } from "@playwright/test";
 import { expect, installedFonts, samepixels, test } from "samepixels";
 
-for (const name of ["system", "forms", "webfonts", "effects", "scripts", "images", "bootstrap", "tailwind", "chart", "editor"]) {
+for (const name of ["system", "forms", "webfonts", "effects", "outlines", "scripts", "images", "bootstrap", "tailwind", "chart", "editor"]) {
   test(name, async ({ page }) => {
     await page.goto(`/pages/${name}.html`);
     if (name === "scripts") await page.locator("[data-done]").waitFor();

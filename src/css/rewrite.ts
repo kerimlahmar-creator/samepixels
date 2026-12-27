@@ -19,14 +19,14 @@ export interface CssOptions {
   caption: string;
   /** The address of a stand-in for `local("Arial")`, if there is one. */
   local: Record<string, string>;
-  /** What to put behind the address of a font to get a bold version of it. */
+  /** What to put behind the address of a font to get a bold version of it, together with how bold it is now. */
   boldNote: string;
   /** A selector for the elements that the browser itself gives a "monospace" font. */
   code: string;
 }
 
-/** Converts a font that is part of the CSS, as a `data:` address, and returns its new address. */
-export type Embed = (address: string, bold: boolean) => string;
+/** Converts a font that is part of the CSS, as a `data:` address, and returns its new address. With a note, it becomes bold. */
+export type Embed = (address: string, note?: string) => string;
 
 export interface CssRewriter {
   /** A whole stylesheet. */
@@ -39,16 +39,34 @@ export interface CssRewriter {
   value(property: string, value: string): string | undefined;
   /** What to declare next to a property, if anything. */
   companion(property: string, value: string): Record<string, string> | undefined;
-  /** The `src` of an `@font-face` rule, or of the one that stands in for its bold version. */
-  source(src: string, bold?: boolean): string;
-  /** The weight for that second rule. Returns undefined if the browser doesn't have to make this font bold. */
+  /** What to declare instead of an outline around letters. It has to know what else the rule says. */
+  outline(get: (property: string) => string): Record<string, string> | undefined;
+  /** Shadows that look like such an outline. */
+  shadows(width: string, color: string): string;
+  /** Where to put copies of a letter for an outline that is this wide, in the same unit. */
+  around(width: number): [x: number, y: number][];
+  /** What a rule says instead if its only font is "monospace". */
+  plainCode(property: string, value: string, isImportant: boolean): string | undefined;
+  /** The properties that may have to change, besides variables. */
+  properties: ReadonlySet<string>;
+  /** The `src` of a font, or that of its bold version, if you say how bold the font is now. */
+  source(src: string, weight?: string): string;
+  /** The weight for the bold version of a font, if it needs one. */
   boldWeight(weight: string): string | undefined;
+  isBoldVersion(weight: string): boolean;
+  /** What comes behind the address of a font for its bold version. */
+  noteFor(weight: string): string;
   /** The names that came up of fonts that may be installed on some computers only. */
   families: Set<string>;
+  /** The selectors that came up of rules whose only font is "monospace". */
+  plain: Set<string>;
+  /** Adds one of them, if a script can tell when it starts to match an element. For a rule inside of others, theirs come first. */
+  notePlain(selectors: string[], isImportant: boolean): void;
 }
 
 export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const families = new Set<string>();
+  const plain = new Set<string>();
 
   const WIDE = /^(?:inherit|initial|unset|revert|revert-layer)$/i;
   const SIZE_WORD = /^(?:xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger|math)$/i;
@@ -174,19 +192,26 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return start === undefined ? undefined : value.slice(0, start) + list(value.slice(start), true);
   }
 
-  /** A variable is changed only if it clearly holds a list of fonts, which is when one of the keywords is in it. */
+  const isKnown = (name: string) => {
+    const lower = name.toLowerCase();
+    return Object.hasOwn(options.keywords, lower) || Object.hasOwn(options.names, unescape(lower.replace(/^(["'])(.*)\1$/, "$2")));
+  };
+
+  /** A variable is changed only if it clearly holds a list of fonts, with one of the keywords or a font that we know. */
   function variable(name: string, value: string): string | undefined {
-    if (!/font|family|typeface/i.test(name) && !/sans-serif|monospace|system-ui|\bserif\b|-apple-system/i.test(value)) return undefined;
+    const isForFonts = /font|family|typeface/i.test(name);
+    if (!isForFonts && !/sans-serif|monospace|system-ui|\bserif\b|-apple-system/i.test(value)) return undefined;
     if (/[{};]/.test(value)) return undefined;
     const parts = split(value, ",").map(withoutComments);
-    const isKeyword = (part: string) => Object.hasOwn(options.keywords, part.toLowerCase());
     const isList = parts.every((part) => /^(?:"[^"]*"|'[^']*'|[^\s\d"'()#.,/][^"'()#,/]*|(?:var|env)\([^]*\))$/.test(part));
-    if (isList && parts.some(isKeyword)) return list(value, false);
-    if (/font|family|typeface/i.test(name)) {
-      if (isList) list(value, false);
-      else if (/\s/.test(value.trim())) return shorthand(value);
+    if (isList) {
+      const changed = list(value, false);
+      return isForFonts || changed !== value ? changed : undefined;
     }
-    return undefined;
+    // Everything that a "font" can say, or only a size with a comment behind it?
+    const start = isForFonts ? startOfList(value) : undefined;
+    const fonts = start === undefined ? [] : split(value.slice(start), ",").map(withoutComments);
+    return fonts.some((font) => /^(?:["']|var\()/i.test(font) || isKnown(font)) ? shorthand(value) : undefined;
   }
 
   function change(property: string, value: string): string | undefined {
@@ -220,7 +245,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
    * goes into a variable next to every font. Without a font, such as with "inherit", the variable is empty.
    */
   function fontOnly(property: string, value: string): string {
-    const result = change(property, value) ?? value;
+    const result = (change(property, value) ?? value).replace(/var\(--samepixels-(?:plain|measuring),([^)]*)\)/, "$1");
     if (property === "font-family") {
       if (/^revert(?:-layer)?$/i.test(result.trim())) return "revert-layer";
       return WIDE.test(withoutComments(result)) ? "initial" : result.trim();
@@ -233,15 +258,28 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   }
 
   /**
-   * Chromium makes text smaller if its only font is "monospace". For code elements it still should, and as they get their font from
-   * the variable, the rule can go on saying just that.
+   * Chromium makes text smaller if its only font is "monospace", so ours would make it larger. A variable lets that font be the only one
+   * where the page's script has set it. There, the script also takes care that the text still gets our fonts. It can't if the rule is
+   * important, so then it only does this to see how large the text should be.
    */
-  const PLAIN_CODE = `&:where(${options.code})`;
-  function isMonospace(property: string, text: string): boolean {
-    if (!/^font(?:-family)?$/i.test(property)) return false;
-    const value = text.replace(IMPORTANT, "");
-    const list = property.length > 4 ? value : value.slice(startOfList(value) ?? value.length);
-    return /^\s*monospace\s*$/i.test(withoutComments(list));
+  function plainCode(property: string, text: string, isImportant: boolean): string | undefined {
+    if (!/^font(?:-family)?$/i.test(property)) return undefined;
+    const start = property.length > 4 ? 0 : startOfList(text);
+    if (start === undefined || !/^monospace$/i.test(withoutComments(text.slice(start)))) return undefined;
+    return `${text.slice(0, start)} var(--samepixels-${isImportant ? "measuring" : "plain"}, ${options.keywords["monospace"]}, monospace)`;
+  }
+
+  const ONLY_MONOSPACE = /--samepixels-(?:plain|measuring),/;
+
+  /** Nothing that depends on the mouse, on an input or on how many elements there are. */
+  const STEADY = /^(?:[^:[&|{\\]|\\[^]|\[(?:data-v-|_ng)[\w-]+\]|:(?:is|where|not)\(|:root\b)+$/;
+  /** Our stylesheet covers these already. */
+  const ENDS_WITH_CODE = new RegExp(`(?:^|[\\s>+~])(?:${options.code.replaceAll(", ", "|")})(?![\\w-])[^\\s>+~]*$`, "i");
+  function notePlain(selectors: string[], isImportant: boolean): void {
+    const inside = (outer: string, part: string) => (part.includes("&") ? part.replaceAll("&", `:is(${outer})`) : `:is(${outer}) ${part.trim()}`);
+    const selector = selectors.reduce((outer, inner) => split(inner, ",").map((part) => inside(outer, part)).join());
+    const rest = isImportant ? selector : split(selector, ",").filter((part) => !ENDS_WITH_CODE.test(part.trim())).join();
+    if (STEADY.test(rest)) plain.add(rest);
   }
 
   function companion(property: string, text: string): Record<string, string> | undefined {
@@ -258,7 +296,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
       case "-webkit-appearance":
         // Tells our dropdown whether the page wants to draw its own.
         if (plain === "base-select") return { "--samepixels-native": "initial", "--samepixels-appearance": plain, "--samepixels-color": "initial" };
-        return { "--samepixels-native": /^(?:none|textfield)$/.test(plain) ? "initial" : " ", "--samepixels-appearance": "initial" };
+        return { "--samepixels-native": /^(?:none|textfield|initial|unset|inherit)$/.test(plain) ? "initial" : " ", "--samepixels-appearance": "initial" };
       case "font-family":
       case "font":
         return { "--samepixels-code": fontOnly(name, value) };
@@ -270,11 +308,73 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return undefined;
   }
 
+  function around(width: number): [number, number][] {
+    const ring = (count: number, radius: number) =>
+      Array.from({ length: count }, (_, i) => (2 * Math.PI * i) / count).map((angle): [number, number] => [Math.cos(angle) * radius, Math.sin(angle) * radius]);
+    // Half of an outline is outside of the letter. If it is wide, a single ring would leave gaps.
+    return [...ring(16, width / 2), ...(width > 2 ? ring(8, width / 4) : [])];
+  }
+
+  function shadows(width: string, color: string): string {
+    const pixels = Number({ thin: "1", medium: "3", thick: "5" }[width] ?? /^([\d.]+)px$/.exec(width)?.[1]);
+    const length = (value: number) => (pixels ? `${+value.toFixed(3)}px` : `calc(${width} * ${+(value / UNKNOWN).toFixed(4)})`);
+    return around(pixels || UNKNOWN).map(([x, y]) => `${length(x)} ${length(y)} ${color}`).join(", ");
+  }
+  const UNKNOWN = 100;
+
+  const CLEAR = /^(?:transparent|#(?:...0|.{6}00)|\w+\((?:(?:[^,]*,){3}|[^/]*\/)\s*0?\.?0*%?\s*\))$/i;
+  /**
+   * Browsers can't draw an outline around a color glyph, but they can draw its shadow, and many of those on all sides look like an
+   * outline. That doesn't work for letters that are nothing but an outline.
+   */
+  function outline(get: (property: string) => string): Record<string, string> | undefined {
+    const parts = split(get("-webkit-text-stroke").trim().replace(/\s+/g, " "), " ").filter(Boolean);
+    const isWidth = (part: string) => /^(?:[\d.]|(?:thin|medium|thick)$|(?:calc|min|max|clamp)\()/i.test(part);
+    let at = parts.findIndex(isWidth);
+    if (at < 0) at = parts.findIndex((part) => /^var\(/i.test(part));
+    const width = get("-webkit-text-stroke-width").trim() || parts[at];
+    const color = get("-webkit-text-stroke-color").trim() || parts.filter((_, i) => i !== at).join(" ") || "currentcolor";
+    const fill = (get("-webkit-text-fill-color") || get("color")).trim();
+    const isNone = !width || WIDE.test(width) || (/^[\d.]/.test(width) && !parseFloat(width));
+    if (isNone || CLEAR.test(fill)) return undefined;
+    const own = get("text-shadow").trim();
+    return { "text-shadow": shadows(width, color) + (own && !WIDE.test(own) && own !== "none" ? `, ${own}` : ""), "-webkit-text-stroke-width": "0px" };
+  }
+
+  /** The declarations in a block, without those in blocks inside of it. */
+  function declarationsIn(block: string): Map<string, string> {
+    const found = new Map<string, string>();
+    for (let at = 0; at < block.length; ) {
+      const end = find(block, at, ";{", true);
+      if (block[end] === "{") {
+        at = find(block, end + 1, "}", true) + 1;
+        continue;
+      }
+      const colon = find(block, at, ":");
+      if (colon < end) found.set(withoutComments(block.slice(at, colon)).toLowerCase(), block.slice(colon + 1, end));
+      at = end + 1;
+    }
+    return found;
+  }
+
+  const heaviest = (weight: string): number => {
+    const last = withoutComments(weight).toLowerCase().split(/\s+/).pop()!;
+    return last === "" || last === "normal" ? 400 : last === "bold" ? 700 : Number(last);
+  };
+
+  /** Without a weight, a variable font can be as bold as the page likes, and the add-on has to find out whether it is one. */
+  const noteFor = (weight: string) => `${options.boldNote}=${withoutComments(weight) ? heaviest(weight) : "auto"}`;
+  const withNote = (address: string, note: string) => {
+    const [file, ...rest] = address.replace(/["\\\n]/g, encodeURIComponent).split("#");
+    return [`${file}${file!.includes("?") ? "&" : "?"}${note}`, ...rest].join("#");
+  };
+
   /**
    * Fonts from the computer that the CSS asks for by name, as `local("Arial")`, are on some computers only, so they go. For bold,
    * the address of each file gets a note, and the add-on answers it with a bold version.
    */
-  function source(src: string, bold = false): string {
+  function source(src: string, weight?: string): string {
+    const note = weight === undefined ? undefined : noteFor(weight);
     const kept: string[] = [];
     const boldOnes: string[] = [];
     let standIn: string | undefined;
@@ -285,20 +385,18 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
         continue;
       }
       const address = unescape(/^\s*url\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part)?.[2] ?? "");
+      const replace = (address: string) => part.replace(/url\(\s*(["']?)[^]*?\1\s*\)/i, () => `url("${address}")`);
       if (/^data:/i.test(address)) {
-        kept.push(part.replace(/url\([^]*?\)/i, () => `url("${embed(address, bold)}")`));
+        kept.push(replace(embed(address, note)));
       } else {
         kept.push(part);
-        if (bold && address) boldOnes.push(`url("${withNote(address)}")`);
+        if (note && address) boldOnes.push(replace(withNote(address, note)));
       }
     }
-    if (!kept.length && standIn) kept.push(`url("${bold ? withNote(standIn) : standIn}")`);
+    if (!kept.length && standIn) kept.push(`url("${note ? withNote(standIn, note) : standIn}")`);
     // If the bold version can't be loaded, the regular one is still better than another font.
     return [...boldOnes, ...kept].join(",").trim() || 'local("samepixels: no such font")';
   }
-
-  const withNote = (address: string) =>
-    address.replace(/["\\\n]/g, encodeURIComponent).replace(/#|$/, (end) => (address.split("#")[0]!.includes("?") ? "&" : "?") + options.boldNote + end);
 
   /**
    * Browsers make a font bold themselves if there is no bold version of it, but not a font with color glyphs. So every font that
@@ -306,10 +404,11 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
    * and it comes before all others. The bolder the original, the higher the weight, because browsers start with the boldest too.
    */
   function boldWeight(weight: string): string | undefined {
-    const last = withoutComments(weight).toLowerCase().split(/\s+/).pop()!;
-    const heaviest = last === "" || last === "normal" ? 400 : last === "bold" ? 700 : Number(last);
-    return heaviest < 600 ? String(500 + heaviest / 10) : undefined;
+    const now = heaviest(weight);
+    return now < 600 ? String(500.5 + Math.round(now / 10)) : undefined;
   }
+  /** Nobody else uses half a point. */
+  const isBoldVersion = (weight: string) => weight.endsWith(".5");
 
   /** The second rule for an `@font-face` rule. */
   function boldRule(prelude: string, declarations: [property: string, value: string][]): string {
@@ -318,12 +417,25 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     const src = get("src");
     if (!weight || !/url\(|local\(/i.test(src) || src.includes(options.boldNote)) return "";
     const others = declarations.filter(([property]) => !/^(?:src|font-weight)$/i.test(property)).map(([property, value]) => `${property}:${value}`);
-    return `${prelude.trim()}{${[...others, `font-weight:${weight}`, `src:${source(src, true)}`].join(";")}}`;
+    return `${prelude.trim()}{${[...others, `font-weight:${weight}`, `src:${source(src, get("font-weight"))}`].join(";")}}`;
+  }
+
+  const STROKE = "-webkit-text-stroke";
+  /** What to add at the end of a block of declarations. */
+  function endingFor(css: string, start: number, stroke: number): string {
+    const end = find(css, start, "}", true);
+    if (stroke > end) return "";
+    const declarations = declarationsIn(css.slice(start, end));
+    const changed = outline((property) => (declarations.get(property) ?? "").replace(IMPORTANT, ""));
+    if (!changed) return "";
+    const important = [...declarations].some(([name, value]) => name.startsWith(STROKE) && IMPORTANT.test(value)) ? "!important" : "";
+    return Object.entries(changed).map(([name, value]) => `;${name}:${value}${important}`).join("");
   }
 
   function sheet(css: string): string {
     let out = "";
     let copied = 0;
+    let stroke = css.indexOf(STROKE);
     const put = (from: number, to: number, text: string) => {
       out += css.slice(copied, from) + text;
       copied = to;
@@ -331,6 +443,9 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
 
     // For every open block: does it hold declarations for elements, is it a font, or is it something else?
     const blocks: ("elements" | "font" | "other")[] = [];
+    /** What to add at the end of those that hold declarations. */
+    const endings: string[] = [];
+    const selectors: string[] = [];
     let font: { prelude: string; declarations: [string, string][] } = { prelude: "", declarations: [] };
     let at = 0;
     while (at < css.length) {
@@ -340,6 +455,9 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
         continue;
       }
       if (char === "}") {
+        const ending = endings.pop();
+        selectors.pop();
+        if (ending) put(at, at, ending);
         at++;
         if (blocks.pop() === "font") {
           const next = /^\s*@font-face\s*\{[^}]*/i.exec(css.slice(at, at + 5000))?.[0] ?? "";
@@ -353,9 +471,12 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
       const end = isVariable ? find(css, at, ";}", true) : find(css, at, ";{}");
       if (css[end] === "{") {
         const prelude = css.slice(at, end);
-        blocks.push(block === "other" ? "other" : /^@font-face\b/i.test(prelude) ? "font" : OTHER_RULES.test(prelude) || prelude.startsWith(PLAIN_CODE) ? "other" : "elements");
+        blocks.push(block === "other" ? "other" : /^@font-face\b/i.test(prelude) ? "font" : OTHER_RULES.test(prelude) ? "other" : "elements");
+        selectors.push(withoutComments(prelude));
         font = { prelude, declarations: [] };
         at = end + 1;
+        if (stroke >= 0 && stroke < at) stroke = css.indexOf(STROKE, at);
+        endings.push(stroke >= 0 && blocks[blocks.length - 1] === "elements" ? endingFor(css, at, stroke) : "");
         continue;
       }
       if (block === "elements" || block === "font") {
@@ -367,12 +488,13 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
             font.declarations.push([property, text]);
             if (property.toLowerCase() === "src" && /local\(|\bdata:/i.test(text)) put(colon + 1, end, source(text));
           } else {
-            const changed = value(property, text);
-            if (changed !== undefined) put(colon + 1, end, changed);
             const important = IMPORTANT.test(text) ? "!important" : "";
+            const plain = plainCode(property, text.replace(IMPORTANT, ""), !!important);
+            const changed = plain ? plain + important : value(property, text);
+            if (changed !== undefined) put(colon + 1, end, changed);
+            if (plain || ONLY_MONOSPACE.test(text)) notePlain(selectors.filter((selector) => !selector.startsWith("@")), !!important);
             const isDone = /^\s*;\s*--samepixels-/.test(css.slice(end, end + 40));
             const more = isDone ? [] : Object.entries(companion(property, text) ?? {}).map(([name, text]) => `;${name}:${text}${important}`);
-            if (!isDone && isMonospace(property, text)) more.push(`;${PLAIN_CODE}{font-family:monospace${important}}`);
             if (more.length) put(end, end, more.join(""));
           }
         }
@@ -395,5 +517,6 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return /^\s*@font-face\b/i.test(css) && result.includes(options.boldNote) && !css.includes(options.boldNote) ? `@media all{${result}}` : result;
   }
 
-  return { sheet, rule, weakest, value, companion, source, boldWeight, families };
+  const properties = new Set(["font-family", "hyphens", "appearance", "all", "outline-color", "box-shadow", "-webkit-text-stroke-width"]);
+  return { sheet, rule, weakest, value, companion, outline, shadows, around, plainCode, properties, source, boldWeight, isBoldVersion, noteFor, families, plain, notePlain };
 }

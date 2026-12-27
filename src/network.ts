@@ -4,9 +4,9 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Request, Route, Worker } from "@playwright/test";
 import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
-import { convertFont } from "./font/convert";
+import { type Bold, convertFont } from "./font/convert";
 import type { PageOptions } from "./page/runtime";
-import { BOLD_NOTE, NOTE, PATH, standInFile } from "./standins";
+import { BOLD_NOTE, boldFrom, NOTE, PATH, standInFile } from "./standins";
 import { changeImage } from "./svg";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
@@ -17,24 +17,41 @@ interface Routed {
   unroute(url: Matcher, handler?: Handler): Promise<void>;
   unrouteAll(options?: { behavior?: "wait" | "ignoreErrors" | "default" }): Promise<void>;
 }
+type Continuation = Parameters<Route["continue"]>[0];
 
 export interface Network {
   /** Fonts that could not be converted, and why. */
   problems: Map<string, string>;
 }
 
-export async function changeNetwork(context: BrowserContext, page: PageOptions): Promise<Network> {
+export async function changeNetwork(context: BrowserContext, page: PageOptions, offline = false): Promise<Network> {
+  // Whatever we load for a page doesn't come through the browser, which would not care whether the page is offline.
+  let isOffline = offline;
+  const { setOffline } = context;
+  context.setOffline = async (offline) => {
+    isOffline = offline;
+    await setOffline.call(context, offline);
+  };
+
   const problems = new Map<string, string>();
-  /** The fonts as they came from the network. A test may have answered them itself, and only once. */
-  const originals = new Map<string, Buffer>();
+  /**
+   * The fonts as they came from the network, and which versions of them a page has got. It may ask for the regular one and the bold one,
+   * which only counts as one request, because without us it would be one.
+   */
+  const originals = new Map<string, { body: Buffer; versions: Set<boolean> }>();
+  function originalOf(request: Request): Buffer | undefined {
+    const url = request.url().replace(NOTE, "");
+    const original = originals.get(url);
+    return original?.versions.has(url !== request.url()) === false ? original.body : undefined;
+  }
 
   /** Answers a request with a changed version of what it asked for. */
   async function answer(route: Route, options: Fulfillment | undefined): Promise<void> {
     const request = route.request();
     if (options && (options.status ?? options.response?.status() ?? 200) !== 200) return route.fulfill(options);
     const url = request.url().replace(NOTE, "");
-    const bold = url !== request.url();
-    const known = (options && (await bodyOf(options))) ?? (bold ? originals.get(url) : undefined);
+    const bold = boldFrom(request.url());
+    const known = options ? await bodyOf(options) : originalOf(request);
     const response = options?.response ?? (known || isFile(request) ? undefined : await route.fetch({ url }));
     if (!options && response && !response.ok()) return route.fulfill({ response });
 
@@ -43,20 +60,23 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions):
     if (options?.contentType) headers["content-type"] = options.contentType;
     delete headers["content-length"];
     delete headers["content-encoding"];
+    if (!response) headers["access-control-allow-origin"] ??= "*";
     if (request.resourceType() === "font") {
       if (originals.size >= ENOUGH) originals.clear();
-      originals.set(url, body);
-      if (bold) headers["access-control-allow-origin"] ??= "*";
+      if (originalOf(request) === body) originals.get(url)!.versions.add(bold !== undefined);
+      else originals.set(url, { body, versions: new Set([bold !== undefined]) });
       await route.fulfill({ status: 200, headers: { ...headers, "content-type": "font/ttf" }, body: convert(url, body, bold) });
     } else {
       const isSheet = request.resourceType() === "stylesheet";
       const text = decode(body, headers["content-type"]);
+      if (!isSheet && !/<(?:[\w-]+:)?svg[\s>]/.test(text)) return route.fulfill({ status: 200, headers, body }); // another kind of image
       headers["content-type"] = `${isSheet ? "text/css" : "image/svg+xml"}; charset=utf-8`;
-      await route.fulfill({ status: 200, headers, body: isSheet ? changeSheet(text, page.css, embed) : changeImage(text, page, embed) });
+      const base = response?.url() || url;
+      await route.fulfill({ status: 200, headers, body: isSheet ? changeSheet(base === url ? text : absolute(text, base), page.css, embed) : changeImage(text, page, embed) });
     }
   }
 
-  function convert(url: string, body: Buffer, bold: boolean): Buffer {
+  function convert(url: string, body: Buffer, bold: Bold | undefined): Buffer {
     try {
       return convertOnce(body, bold);
     } catch (error) {
@@ -65,12 +85,14 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions):
     }
   }
 
-  const embed: Embed = (address, bold) => `data:font/ttf;base64,${convert(address, bytesOf(address), bold).toString("base64")}`;
+  const embed: Embed = (address, note) => `data:font/ttf;base64,${convert(address, bytesOf(address), boldFrom(`?${note}`)).toString("base64")}`;
 
   /** What the pages ask us for: our own fonts, and new versions of fonts that only exist inside a page. */
-  function ownFile(path: string, bold: boolean): Buffer | undefined {
-    if (!path.startsWith("data:")) return standInFile(path, bold);
-    return convert(path, bytesOf(path), bold);
+  function ownFile(request: Request, path: string): Buffer | undefined {
+    const bold = boldFrom(request.url());
+    const sent = request.postDataBuffer();
+    if (sent) return convert("a font that a script made", sent, bold);
+    return path.startsWith("data:") ? convert(path, bytesOf(path), bold) : standInFile(path, bold);
   }
 
   const own: Handler = async (route, request) => {
@@ -78,10 +100,10 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions):
       const { pathname } = new URL(request.url());
       const at = pathname.indexOf(PATH);
       if (at >= 0) {
-        const body = ownFile(decodeURIComponent(pathname.slice(at + PATH.length)), NOTE.test(request.url()));
+        const body = ownFile(request, decodeURIComponent(pathname.slice(at + PATH.length)));
         const headers = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
         await (body ? route.fulfill({ contentType: "font/ttf", headers, body }) : route.abort());
-      } else if (needsChange(request)) await answer(route, undefined);
+      } else if (needsChange(request) && !isOffline) await answer(route, undefined);
       else await route.fallback();
     } catch {
       // Either the page is gone, or the server can't be reached. The browser reports that better than we can.
@@ -89,34 +111,38 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions):
     }
   };
 
-  const handlers = new WeakMap<Handler, Handler>();
+  const wrappers = new WeakMap<Handler, Handler[]>();
   /** A test's own handlers come before ours, so whatever they answer has to pass through here as well. */
-  function wrap(handler: Handler): Handler {
-    let wrapped = handlers.get(handler);
-    if (!wrapped) {
-      wrapped = (route, request) => {
-        if (request.url().includes(PATH)) return route.fallback(); // nothing that a test should have to know about
-        if (!needsChange(request)) return handler(route, request);
-        const changed = passThrough(route);
-        return handler(changed, changed.request());
-      };
-      handlers.set(handler, wrapped);
-    }
-    return wrapped;
+  function wrap(handler: Handler, times = Infinity): Handler {
+    const wrapper: Handler = (route, request) => {
+      // Some requests are nothing that a test should have to know about, so they don't count either.
+      if (request.url().includes(PATH) || originalOf(request) || times < 1) return route.fallback();
+      times--;
+      if (!needsChange(request)) return handler(route, request);
+      const changed = passThrough(route);
+      return handler(changed, changed.request());
+    };
+    wrappers.set(handler, [...(wrappers.get(handler) ?? []), wrapper]);
+    return wrapper;
   }
 
   function passThrough(route: Route): Route {
     const address = route.request().url();
     const url = address.replace(NOTE, "");
-    const isBold = url !== address;
-    const request = isBold ? replace(route.request(), { url: () => url }) : route.request();
-    const fallback: Route["fallback"] = (options) => route.fallback(isBold && options?.url ? { ...options, url: noted(options.url) } : options);
+    const note = NOTE.exec(address)?.[0].slice(1);
+    const request = note ? replace(route.request(), { url: () => url }) : route.request();
+    const withNote = (options: Continuation) => (note && options?.url ? { ...options, url: `${options.url}${options.url.includes("?") ? "&" : "?"}${note}` } : options);
     return replace(route, {
       request: () => request,
       fetch: (options) => route.fetch({ url, ...options }),
       fulfill: (options = {}) => answer(route, options),
-      continue: fallback,
-      fallback,
+      fallback: (options) => route.fallback(withNote(options)),
+      // This one goes straight to the network, past all other handlers.
+      continue: async (options) => {
+        if (isFile(request)) return answer(route, undefined);
+        const response = isOffline ? undefined : await route.fetch({ url, ...options }).catch(() => undefined);
+        return response ? answer(route, { response }) : route.continue(withNote(options));
+      },
     });
   }
 
@@ -124,8 +150,14 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions):
   const addOwn = () => nativeRoute.call(context, "**/*", own);
   function wrapRoutes(target: Routed): void {
     const { route, unroute, unrouteAll } = target;
-    target.route = (url, handler, options) => route.call(target, withNoted(url), wrap(handler), options);
-    target.unroute = (url, handler) => unroute.call(target, withNoted(url), handler && (handlers.get(handler) ?? handler));
+    target.route = (url, handler, { times, ...options } = {}) => {
+      originals.clear(); // the test may have other answers now
+      return route.call(target, withNoted(url), wrap(handler, times), options);
+    };
+    target.unroute = async (url, handler) => {
+      originals.clear();
+      for (const each of handler ? (wrappers.get(handler) ?? [handler]) : [undefined]) await unroute.call(target, withNoted(url), each);
+    };
     target.unrouteAll = async (options) => {
       await unrouteAll.call(target, options);
       if (target === (context as Routed)) await addOwn();
@@ -169,14 +201,11 @@ function replace<T extends object>(object: T, changes: Partial<T>): T {
   });
 }
 
-/** The address of the bold version of a font. */
-const noted = (url: string) => `${url}${url.includes("?") ? "&" : "?"}${BOLD_NOTE}`;
-
 const matchers = new Map<unknown, Matcher>();
 /** What a test wants to happen to a font should happen to its bold version too, which has a slightly longer address. */
 function withNoted(url: Matcher): Matcher {
   if (!url) return url;
-  if (typeof url === "string") return `${url}{,?${BOLD_NOTE},&${BOLD_NOTE}}`;
+  if (typeof url === "string") return /^[a-z]+:\/\/[^/]*$/i.test(url) ? url : `${url}{,?${BOLD_NOTE}=*,&${BOLD_NOTE}=*}`;
   const key = url instanceof RegExp ? String(url) : url;
   let matcher = matchers.get(key);
   if (!matcher) {
@@ -218,7 +247,7 @@ const fonts = new Map<string, Buffer>();
 const ENOUGH = 200;
 
 /** Tests load the same few fonts again and again. */
-function convertOnce(file: Buffer, bold: boolean): Buffer {
+function convertOnce(file: Buffer, bold: Bold | undefined): Buffer {
   const key = `${createHash("sha1").update(file).digest("base64")} ${bold}`;
   let font = fonts.get(key);
   if (!font) {
@@ -237,8 +266,19 @@ function changeSheet(text: string, options: CssOptions, embed: Embed): string {
     const name = family.replace(/["\\]/g, "\\$&").replace(/\n/g, " ");
     return `@font-face{font-family:"${name}";font-stretch:200%;unicode-range:U+10FFFE;src:url("${PATH}blank")}`;
   });
-  // The empty layer at the end tells the page that this stylesheet is done.
-  return `${changed}\n${hidden.join("\n")}\n@layer samepixels{}`;
+  // The page can't look into a stylesheet from another site, but it can see the names of all fonts.
+  if (css.plain.size) hidden.push(`@font-face{font-family:"samepixels:${encodeURIComponent([...css.plain].join(","))}";unicode-range:U+10FFFE;src:url("${PATH}blank")}`);
+  // The layer at the end tells the page that this stylesheet is done, and whether it says anything about making fonts bold.
+  return `${changed}\n${hidden.join("\n")}\n@layer samepixels{${/font-synthesis/i.test(text) ? "font-synthesis{}" : ""}}`;
+}
+
+const ADDRESS = /\/\*[^]*?\*\/|(\burl\(\s*|@import\s+)("(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|(?<=\(\s*)[^"'()\s]+)|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'/gi;
+/** After a redirect, the addresses in a stylesheet start from where it ended up, and the browser doesn't know where that is. */
+function absolute(css: string, base: string): string {
+  return css.replace(ADDRESS, (whole, start: string | undefined, address: string) => {
+    const relative = address?.replace(/^(["'])([^]*)\1$/, "$2");
+    return start && relative && !relative.startsWith("#") && URL.canParse(relative, base) ? `${start}"${new URL(relative, base).href}"` : whole;
+  });
 }
 
 /** https://drafts.csswg.org/css-syntax/#input-byte-stream */

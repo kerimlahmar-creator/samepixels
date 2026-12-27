@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { cssRewriter } from "../../dist/css/rewrite";
 import { pageOptions } from "../../dist/standins";
 
-const embed = (address: string, bold: boolean) => `${address.length} characters${bold ? ", bold" : ""}`;
+const embed = (address: string, note?: string) => `${address.length} characters${note ? ", bold" : ""}`;
 const css = cssRewriter({
   keywords: { "sans-serif": "SANS", serif: "SERIF", monospace: "MONO", "system-ui": "UI", "-apple-system": "UI" },
   names: { arial: "SANS", "segoe ui": "UI", menlo: "MONO", georgia: "SERIF" },
@@ -42,6 +42,11 @@ const VALUES: [property: string, before: string, after: string | undefined][] = 
   ["--font", "Inter, system-ui, sans-serif", "Inter, UI, system-ui, sans-serif"],
   ["--anything", "-apple-system, 'Segoe UI', sans-serif", "UI, -apple-system, 'Segoe UI', sans-serif"],
   ["--font-body", "Inter", undefined],
+  ["--font-body", "12px 'My Font'", "12px 'My Font', STANDARD"],
+  ["--font-body", "var(--size) Arial", "var(--size) Arial, SANS"],
+  ["--font-size", "12px /* 0.75rem */", undefined],
+  ["--font-size", "calc(1rem + 1px) /* , */", undefined],
+  ["--font-shadow", "0 1px 2px red", undefined],
   ["--font-body", "16px/1.5 Arial, sans-serif", "16px/1.5 Arial, SANS, sans-serif"],
   ["--color", "red", undefined],
   ["--anything", "a serif", undefined],
@@ -58,7 +63,7 @@ const SHEETS: Record<string, [before: string, after: string]> = {
   "minified": ["a{color:red;font-family:Arial}b{top:0}", "a{color:red;font-family:Arial, SANS;--samepixels-code:Arial, SANS}b{top:0}"],
   "nothing but monospace": [
     "pre{font-family: monospace !important;color:red}a{font: 1em Monospace}",
-    "pre{font-family: MONO, monospace !important;--samepixels-code:MONO, monospace!important;&:where(code, pre){font-family:monospace!important};color:red}a{font: 1em MONO, Monospace;--samepixels-code:MONO, Monospace;&:where(code, pre){font-family:monospace}}",
+    "pre{font-family: var(--samepixels-measuring, MONO, monospace)!important;--samepixels-code:MONO, monospace!important;color:red}a{font: 1em var(--samepixels-plain, MONO, monospace);--samepixels-code:MONO, Monospace}",
   ],
   "important": ["a{font-family:Arial!important}", "a{font-family:Arial, SANS!important;--samepixels-code:Arial, SANS!important}"],
   "inherit": ["a{font:inherit}", "a{font:inherit;--samepixels-code:initial}"],
@@ -76,18 +81,18 @@ const SHEETS: Record<string, [before: string, after: string]> = {
   "a font of the page": [
     '@font-face{font-family:X;src:local("X"),url(a.woff2)format("woff2"),url("a.woff?v=1#x");unicode-range:U+41}b{top:0}',
     '@font-face{font-family:X;src:url(a.woff2)format("woff2"),url("a.woff?v=1#x");unicode-range:U+41}' +
-      '@font-face{font-family:X;unicode-range:U+41;font-weight:540;src:url("a.woff2?BOLD"),url("a.woff?v=1&BOLD#x"),url(a.woff2)format("woff2"),url("a.woff?v=1#x")}b{top:0}',
+      '@font-face{font-family:X;unicode-range:U+41;font-weight:540.5;src:url("a.woff2?BOLD=auto")format("woff2"),url("a.woff?v=1&BOLD=auto#x"),url(a.woff2)format("woff2"),url("a.woff?v=1#x")}b{top:0}',
   ],
   "a bold font": ["@font-face{font-family:X;src:url(a);font-weight:700}", "@font-face{font-family:X;src:url(a);font-weight:700}"],
   "a variable font that can be bold": ["@font-face{src:url(a);font-weight:100 900}", "@font-face{src:url(a);font-weight:100 900}"],
-  "a light font": ["@font-face{src:url(a);font-weight:300}", '@font-face{src:url(a);font-weight:300}@font-face{font-weight:530;src:url("a?BOLD"),url(a)}'],
+  "a light font": ["@font-face{src:url(a);font-weight:300}", '@font-face{src:url(a);font-weight:300}@font-face{font-weight:530.5;src:url("a?BOLD=300"),url(a)}'],
   "a font inside the CSS": [
     "@font-face{src:url(data:font/woff2;base64,AAAA)}",
-    '@font-face{src:url("27 characters")}@font-face{font-weight:540;src:url("27 characters, bold")}',
+    '@font-face{src:url("27 characters")}@font-face{font-weight:540.5;src:url("27 characters, bold")}',
   ],
   "a font of the computer": [
     "@font-face{font-family:X;src:local(Arial)}",
-    '@font-face{font-family:X;src:url("/arial.woff2")}@font-face{font-family:X;font-weight:540;src:url("/arial.woff2?BOLD")}',
+    '@font-face{font-family:X;src:url("/arial.woff2")}@font-face{font-family:X;font-weight:540.5;src:url("/arial.woff2?BOLD=auto")}',
   ],
   "a missing font of the computer": [
     "@font-face{src:local(Nope);font-weight:bold}",
@@ -97,11 +102,44 @@ const SHEETS: Record<string, [before: string, after: string]> = {
     "select{appearance:none}",
     "select{appearance:none;--samepixels-native:initial;--samepixels-appearance:initial}",
   ],
+  "a dropdown without a style": [
+    "select{appearance:unset}",
+    "select{appearance:unset;--samepixels-native:initial;--samepixels-appearance:initial}",
+  ],
+  "an outline that isn't there": ["a{-webkit-text-stroke:0 red;color:red}", "a{-webkit-text-stroke:0 red;color:red}"],
+  "letters that are nothing but an outline": [
+    "a{-webkit-text-stroke:1px red;color:transparent}b{-webkit-text-stroke:1px red;color:#fff0}",
+    "a{-webkit-text-stroke:1px red;color:transparent}b{-webkit-text-stroke:1px red;color:#fff0}",
+  ],
   "a rule that never ends": ["a{font-family:Arial", "a{font-family:Arial, SANS;--samepixels-code:Arial, SANS"],
 };
 for (const [name, [before, after]] of Object.entries(SHEETS)) {
   test(`sheet: ${name}`, () => expect(css.sheet(before)).toBe(after));
 }
+
+test("shadows take the place of an outline", () => {
+  const changed = (rule: string) => css.sheet(`a{${rule}}`).slice(2 + rule.length, -1);
+  expect(changed("-webkit-text-stroke:2px red")).toMatch(/^;text-shadow:1px 0px red, .* red;-webkit-text-stroke-width:0px$/);
+  expect(changed("text-shadow:1px 1px blue;-webkit-text-stroke:2px red")).toMatch(/ red, 1px 1px blue;-webkit-text-stroke-width:0px$/);
+  expect(changed("-webkit-text-stroke:var(--width) var(--color)")).toMatch(/^;text-shadow:calc\(var\(--width\) \* 0\.5\) calc\(var\(--width\) \* 0\) var\(--color\), /);
+  expect(changed("-webkit-text-stroke-width:thin!important;b:c")).toMatch(/^;text-shadow:0\.5px 0px currentcolor, .*!important;-webkit-text-stroke-width:0px!important$/);
+});
+
+test("finds rules whose only font is monospace", () => {
+  expect(css.sheet("a{font-family:monospace}")).toBe("a{font-family: var(--samepixels-plain, MONO, monospace);--samepixels-code:MONO, monospace}");
+  const found = (sheet: string) => {
+    css.plain.clear();
+    css.sheet(sheet);
+    return [...css.plain];
+  };
+  expect(found(".a /* x */ > .b,.c{font-family:monospace}.d{font-family:Menlo,monospace}")).toEqual([".a   > .b,.c"]);
+  expect(found("@media print{@layer x{.a{font:1em monospace}}}")).toEqual([".a"]);
+  expect(found(".a,.b{.c, &.d{font-family:monospace}}")).toEqual([":is(.a,.b) .c, :is(.a,.b).d"]);
+  expect(found(".a:hover{font-family:monospace}.a::before{font-family:monospace}[open]{font-family:monospace}")).toEqual([]);
+  expect(found("code,.a pre.b,.c{font-family:monospace}pre{font-family:monospace}")).toEqual([".c"]);
+  expect(found("code{font-family:monospace!important}")).toEqual(["code"]);
+  expect(found(".a[data-v-1]{font-family:monospace}.b\\:c{font-family:monospace}:not(.d){font-family:monospace}")).toEqual([".a[data-v-1]", ".b\\:c", ":not(.d)"]);
+});
 
 test("a layer of ours comes first if the page has layers", () => {
   expect(css.weakest("a{top:0}")).toBe("a{top:0}");
@@ -112,14 +150,14 @@ test("a layer of ours comes first if the page has layers", () => {
 test("changing a stylesheet twice changes nothing more", () => {
   const real = cssRewriter(pageOptions().css, embed);
   const once = real.sheet(
-    "a{font-family:Arial}b{font:12px Foo}code{font-family:inherit}:root{--font:Inter,sans-serif}select{appearance:none}p{all:initial}q{all:unset}@font-face{src:url(a)}",
+    "a{font-family:Arial}b{font:12px Foo}code{font-family:inherit}:root{--font:Inter,sans-serif}select{appearance:none}p{all:initial}q{all:unset}i{font:1em monospace}u{-webkit-text-stroke:1px red}@font-face{src:url(a)}",
   );
   expect(real.sheet(once)).toBe(once);
 });
 
 test("one rule stays one rule", () => {
   expect(css.rule("a{top:0}")).toBe("a{top:0}");
-  expect(css.rule("@font-face{src:url(a)}")).toBe('@media all{@font-face{src:url(a)}@font-face{font-weight:540;src:url("a?BOLD"),url(a)}}');
+  expect(css.rule("@font-face{src:url(a)}")).toBe('@media all{@font-face{src:url(a)}@font-face{font-weight:540.5;src:url("a?BOLD=auto"),url(a)}}');
 });
 
 test("broken CSS doesn't stop it", () => {

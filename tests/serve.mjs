@@ -10,6 +10,7 @@ const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascrip
 createServer((request, response) => {
   const { pathname } = new URL(request.url, "http://localhost");
   const [, folder] = pathname.split("/");
+  if (folder === "redirect") return response.writeHead(302, { location: pathname.slice("/redirect".length) }).end();
   const file = join(folder === "node_modules" ? dirname(root) : root, normalize(decodeURIComponent(pathname)));
   if (!existsSync(file) || !statSync(file).isFile()) return response.writeHead(404).end();
   response.setHeader("content-type", TYPES[extname(file)] ?? "application/octet-stream");
