@@ -8,7 +8,7 @@
  *
  * This function is sent to the page as text, so it must not use anything from outside itself.
  */
-import type { CssOptions, CssRewriter } from "../css/rewrite";
+import type { CssOptions, CssRewriter, Embed } from "../css/rewrite";
 
 export interface PageFont {
   family: string;
@@ -31,26 +31,57 @@ export interface PageOptions {
   base: string;
   /** The path of the addresses that the add-on answers itself. */
   path: string;
+  /** The name of a function that returns fonts, for pages that may not load them. */
+  bridge: string;
 }
 
-export function runtime(options: PageOptions, cssRewriter: (options: CssOptions) => CssRewriter): void {
-  const flag = Symbol.for("samepixels");
-  if (flag in window) return;
-  Object.defineProperty(window, flag, { value: true });
+export function runtime(options: PageOptions, cssRewriter: (options: CssOptions, embed: Embed) => CssRewriter): void {
+  const key = Symbol.for("samepixels");
+  if (key in window) return;
+  Object.defineProperty(window, key, { value: true, configurable: true });
+  const functions = window as unknown as Record<string, ((files: string[]) => Promise<(string | undefined)[]>) | undefined>;
+  const bridge = functions[options.bridge];
+  delete functions[options.bridge];
+
+  const undo: (() => void)[] = [];
+  /** Changes one of the browser's own functions or properties. */
+  function patch(target: object, name: PropertyKey, change: PropertyDescriptor): void {
+    const native = Object.getOwnPropertyDescriptor(target, name);
+    if (!native) return;
+    Object.defineProperty(target, name, { ...native, ...change });
+    undo.push(() => Object.defineProperty(target, name, native));
+  }
+
+  // A tab that a page opens starts out empty. The page that then loads in it takes over the window with everything we changed, but
+  // the browser doesn't run this function for it. So we clean up, and run it ourselves as soon as the new page is there.
+  if (document.URL === "about:blank" && window.opener) {
+    const empty = document;
+    const restart = () => {
+      if (document === empty) return void setTimeout(restart);
+      functions[options.bridge] = bridge;
+      runtime(options, cssRewriter);
+    };
+    const leave = () => {
+      window.removeEventListener("pagehide", leave);
+      for (const step of undo) step();
+      delete (window as unknown as Record<symbol, unknown>)[key];
+      restart();
+    };
+    window.addEventListener("pagehide", leave);
+  }
 
   // A page made from a string has no address of its own to put in front.
   const origin = /^(?:https?|file):/.test(location.protocol) ? (location.protocol === "file:" ? "file://" : location.origin) : "https://samepixels.invalid";
-  const css = cssRewriter({
-    ...options.css,
-    local: Object.fromEntries(Object.entries(options.css.local).map(([name, file]) => [name, origin + options.path + file])),
-  });
+  const local = Object.fromEntries(Object.entries(options.css.local).map(([name, file]) => [name, origin + options.path + file]));
+  const embed: Embed = (address, bold) => `${origin}${options.path}${encodeURIComponent(address)}${bold ? `?${options.css.boldNote}` : ""}`;
+  const css = cssRewriter({ ...options.css, local }, embed);
 
   // Pages can replace these, so we hold on to the originals.
   const { animate, getAnimations } = Element.prototype;
   const { insertRule, deleteRule, replaceSync, replace } = CSSStyleSheet.prototype;
   const Face = window.FontFace;
   const FaceSet = Object.getPrototypeOf(document.fonts) as FontFaceSet;
-  const { add, clear } = FaceSet;
+  const { add, clear, delete: remove, has, values } = FaceSet;
 
   // ---------------------------------------------------------------------------------------------------------------- Fonts
 
@@ -62,32 +93,120 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
   const files: Uint8Array<ArrayBuffer>[] = [];
   const file = (index: number) => (files[index] ??= decode(options.data[index]!));
 
-  const ours: FontFace[] = [];
-  function addFont({ family, source, weight = "400", style = "normal", stretch = "normal", range = "U+0-10FFFF" }: PageFont): void {
-    const from = typeof source === "number" ? file(source) : `url("${origin}${options.path}${source}")`;
+  const ours = new Set<FontFace>();
+  function addFont({ family, source, weight = "400", style = "normal", stretch = "normal", range = "U+0-10FFFF" }: PageFont, data?: BufferSource): FontFace {
+    const from = data ?? (typeof source === "number" ? file(source) : `url("${origin}${options.path}${source}")`);
     const face = new Face(family, from, { weight, style, stretch, unicodeRange: range });
-    ours.push(face);
+    ours.add(face);
     add.call(document.fonts, face);
+    return face;
   }
 
   /** The names of fonts that have been hidden, so that it doesn't matter whether they are installed. */
   const hidden = new Set<string>();
+  const NOTHING = "U+10FFFE";
   function hideInstalled(): void {
     for (const family of css.families) {
       if (hidden.has(family) || family.startsWith("samepixels ")) continue;
       hidden.add(family);
       // Fonts that the page brings itself have a normal width, so they always win against this one.
-      addFont({ family, source: options.blank, stretch: "50%", range: "U+10FFFE" });
+      addFont({ family, source: options.blank, stretch: "50%", range: NOTHING });
     }
     css.families.clear();
   }
 
-  for (const font of options.fonts) addFont(font);
+  /** Real fonts called "Arial" and the like, which count only if the page doesn't have one with the same name. */
+  const builtIn = new Map<string, FontFace[]>();
+  function giveWay(): void {
+    for (const face of values.call(document.fonts)) {
+      if (ours.has(face) || face.unicodeRange === NOTHING) continue;
+      const name = face.family.replace(/^(["'])(.*)\1$/, "$2").toLowerCase();
+      for (const own of builtIn.get(name) ?? []) remove.call(document.fonts, own);
+      builtIn.delete(name);
+    }
+  }
 
-  FaceSet.clear = function (this: FontFaceSet) {
-    clear.call(this);
-    if (this === document.fonts) for (const face of ours) add.call(this, face);
-  };
+  function addStandIn(font: PageFont, data?: BufferSource): void {
+    const face = addFont(font, data);
+    if (font.family.startsWith("samepixels ")) return;
+    const name = font.family.toLowerCase();
+    builtIn.set(name, [...(builtIn.get(name) ?? []), face]);
+  }
+  for (const font of options.fonts) if (typeof font.source === "number") addStandIn(font);
+
+  // Most of the stand-ins load when they are needed. Some pages may only load fonts from certain places though. To not have the
+  // browser complain about every single one, a font without any letters goes first.
+  let mayLoad = true;
+  const later = options.fonts.filter(({ source }) => typeof source === "string");
+  const scout = addFont({ family: "samepixels scout", source: "blank", range: NOTHING });
+  scout.load().then(
+    () => later.forEach((font) => addStandIn(font)),
+    async () => {
+      mayLoad = false;
+      const names = [...new Set(later.map(({ source }) => source as string))];
+      const data = (await bridge?.(names)) ?? [];
+      const loaded = new Map(names.map((name, i) => [name, data[i] === undefined ? undefined : decode(data[i])]));
+      for (const font of later) if (loaded.get(font.source as string)) addStandIn(font, loaded.get(font.source as string));
+    },
+  );
+
+  // A script that goes through all fonts, for example to load every one of them, should not come across ours.
+  function* visible(set: FontFaceSet): Generator<FontFace> {
+    for (const face of values.call(set)) if (!ours.has(face)) yield face;
+  }
+  patch(FaceSet, "size", { get(this: FontFaceSet) { return [...visible(this)].length; } });
+  for (const name of ["values", "keys", Symbol.iterator]) patch(FaceSet, name, { value: function (this: FontFaceSet) { return visible(this); } });
+  patch(FaceSet, "entries", { value: function* (this: FontFaceSet) { for (const face of visible(this)) yield [face, face]; } });
+  patch(FaceSet, "has", { value: function (this: FontFaceSet, face: FontFace) { return !ours.has(face) && has.call(this, face); } });
+  patch(FaceSet, "forEach", {
+    value: function (this: FontFaceSet, callback: Parameters<FontFaceSet["forEach"]>[0], self?: unknown) {
+      for (const face of visible(this)) callback.call(self, face, face, this);
+    },
+  });
+
+  // Fonts that scripts make get a bold version too, just like those in stylesheets.
+  const boldVersions = new WeakMap<FontFace, FontFace>();
+  patch(window, "FontFace", {
+    value: new Proxy(Face, {
+      construct(target, [family, source, descriptors = {}]: [string, string | BufferSource, FontFaceDescriptors?], self) {
+        let src = source;
+        if (typeof src !== "string" && src && mayLoad) {
+          const bytes = ArrayBuffer.isView(src) ? new Uint8Array(src.buffer, src.byteOffset, src.byteLength) : new Uint8Array(src);
+          let text = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          src = `url("data:font/ttf;base64,${btoa(text)}")`;
+        }
+        const face = Reflect.construct(target, [family, typeof src === "string" ? css.source(src) : src, descriptors], self) as FontFace;
+        const weight = css.boldWeight(descriptors.weight ?? "");
+        if (weight && typeof src === "string") boldVersions.set(face, new Face(family, css.source(src, true), { ...descriptors, weight }));
+        // A font that a script has at hand is there at once.
+        if (src !== source) void face.load().catch(() => undefined);
+        return face;
+      },
+    }),
+  });
+  patch(FaceSet, "add", {
+    value: function (this: FontFaceSet, face: FontFace) {
+      add.call(this, face);
+      const bold = boldVersions.get(face);
+      if (bold) add.call(this, bold);
+      if (this === document.fonts) giveWay();
+      return this;
+    },
+  });
+  patch(FaceSet, "delete", {
+    value: function (this: FontFaceSet, face: FontFace) {
+      const bold = boldVersions.get(face);
+      if (bold) remove.call(this, bold);
+      return remove.call(this, face);
+    },
+  });
+  patch(FaceSet, "clear", {
+    value: function (this: FontFaceSet) {
+      clear.call(this);
+      if (this === document.fonts) for (const face of ours) add.call(this, face);
+    },
+  });
 
   // ---------------------------------------------------------------------------------------------------------- Stylesheets
 
@@ -95,15 +214,11 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
   replaceSync.call(base, options.base);
 
   /** Keeps our stylesheet in a document or shadow root, whatever the page puts there. */
-  const adopted = new Map<object, PropertyDescriptor>();
   for (const prototype of [Document.prototype, ShadowRoot.prototype]) {
-    const native = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets");
-    if (!native?.set) continue;
-    adopted.set(prototype, native);
-    Object.defineProperty(prototype, "adoptedStyleSheets", {
-      ...native,
+    const native = Object.getOwnPropertyDescriptor(prototype, "adoptedStyleSheets")?.set;
+    patch(prototype, "adoptedStyleSheets", {
       set(this: Document | ShadowRoot, sheets: CSSStyleSheet[]) {
-        native.set!.call(this, [base, ...[...sheets].filter((sheet) => sheet !== base)]);
+        native!.call(this, [base, ...[...sheets].filter((sheet) => sheet !== base)]);
       },
     });
   }
@@ -111,8 +226,13 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
     if (!root.adoptedStyleSheets.includes(base)) root.adoptedStyleSheets = [...root.adoptedStyleSheets];
   };
 
-  const rewritten = (text: string): string => {
-    const result = css.sheet(text);
+  const changedSheet = (text: string): string => {
+    const result = css.weakest(css.sheet(text));
+    hideInstalled();
+    return result;
+  };
+  const changedRule = (text: string): string => {
+    const result = css.rule(text);
     hideInstalled();
     return result;
   };
@@ -138,7 +258,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
         fixSheet(rule.styleSheet);
       } else {
         const before = rule.cssText;
-        const after = rewritten(before);
+        const after = changedRule(before);
         if (!layers && before.includes("@layer") && !before.startsWith("@layer samepixels")) layers = true;
         if (after !== before) {
           deleteRule.call(sheet, i);
@@ -147,27 +267,27 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
       }
       seen.add(rules[i]!);
     }
+    giveWay();
     if (layers && !(rules[0] instanceof CSSLayerStatementRule && rules[0].nameList[0] === "samepixels")) {
       insertRule.call(sheet, "@layer samepixels;", 0);
       seen.add(rules[0]!);
     }
   }
 
-  CSSStyleSheet.prototype.insertRule = function (rule, index) {
-    return insertRule.call(this, rewritten(String(rule)), index);
-  };
-  CSSStyleSheet.prototype.replaceSync = function (text) {
-    return replaceSync.call(this, css.weakest(rewritten(String(text))));
-  };
-  CSSStyleSheet.prototype.replace = function (text) {
-    return replace.call(this, css.weakest(rewritten(String(text))));
-  };
-  for (const Rule of [CSSGroupingRule, CSSStyleRule]) {
-    const native = Rule.prototype.insertRule as CSSGroupingRule["insertRule"] | undefined;
-    if (!native || !Object.hasOwn(Rule.prototype, "insertRule")) continue;
-    Rule.prototype.insertRule = function (this: CSSGroupingRule, rule: string, index?: number) {
-      return native.call(this, rewritten(String(rule)), index);
-    };
+  for (const Rules of [CSSStyleSheet, CSSGroupingRule, CSSStyleRule]) {
+    const native = Rules.prototype.insertRule as CSSStyleSheet["insertRule"];
+    patch(Rules.prototype, "insertRule", {
+      value: function (this: CSSStyleSheet, rule: string, index?: number) {
+        return native.call(this, changedRule(String(rule)), index);
+      },
+    });
+  }
+  for (const [name, native] of Object.entries({ replaceSync, replace } as Record<string, (text: string) => unknown>)) {
+    patch(CSSStyleSheet.prototype, name, {
+      value: function (this: CSSStyleSheet, text: string) {
+        return native.call(this, changedSheet(String(text)));
+      },
+    });
   }
 
   // ------------------------------------------------------------------------------------------------------ Single elements
@@ -195,9 +315,11 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
   // Pages and tests that stop all animations must not stop these.
   for (const prototype of [Element.prototype, Document.prototype, ShadowRoot.prototype] as { getAnimations: typeof getAnimations }[]) {
     const native = prototype.getAnimations;
-    prototype.getAnimations = function (this: Element, ...args) {
-      return native.apply(this, args).filter((animation) => !holding.has(animation));
-    };
+    patch(prototype, "getAnimations", {
+      value: function (this: Element, ...args: Parameters<typeof getAnimations>) {
+        return native.apply(this, args).filter((animation) => !holding.has(animation));
+      },
+    });
   }
 
   const SELECT = { spacing: {} as Record<string, string>, arrow: {} as Record<string, string> };
@@ -317,17 +439,40 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
   }
 
   const { attachShadow } = Element.prototype;
-  Element.prototype.attachShadow = function (init) {
-    const root = attachShadow.call(this, init);
-    watch(root);
-    return root;
-  };
+  patch(Element.prototype, "attachShadow", {
+    value: function (this: Element, init: ShadowRootInit) {
+      const root = attachShadow.call(this, init);
+      watch(root);
+      return root;
+    },
+  });
 
   // A stylesheet that was not changed on its way here is changed as soon as it has loaded.
-  window.addEventListener(
+  document.addEventListener(
     "load",
     ({ target }) => {
-      if (target instanceof HTMLLinkElement || target instanceof HTMLStyleElement) fixSheet(target.sheet);
+      if (!(target instanceof HTMLLinkElement || target instanceof HTMLStyleElement)) return;
+      fixSheet(target.sheet);
+      giveWay();
+    },
+    true,
+  );
+
+  // If the page knows the checksum of a stylesheet that was changed on its way here, the browser refuses it. Then it has to load
+  // again without the checksum, before the page hears of it. Switching it off and on makes it load again.
+  const again = new WeakSet<HTMLLinkElement>();
+  document.addEventListener(
+    "error",
+    (event) => {
+      const link = event.target;
+      if (!(link instanceof HTMLLinkElement) || !link.integrity || again.has(link)) return;
+      event.stopImmediatePropagation();
+      again.add(link);
+      const { integrity } = link;
+      link.removeAttribute("integrity");
+      link.disabled = true;
+      link.disabled = false;
+      link.setAttribute("integrity", integrity);
     },
     true,
   );
@@ -335,23 +480,16 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions)
   // -------------------------------------------------------------------------------------------------------------- Scripts
 
   for (const Context of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) {
-    const font = Context && Object.getOwnPropertyDescriptor(Context.prototype, "font");
-    if (!font?.set) continue;
-    Object.defineProperty(Context.prototype, "font", {
-      ...font,
+    const native = Context && Object.getOwnPropertyDescriptor(Context.prototype, "font")?.set;
+    if (!native) continue;
+    patch(Context.prototype, "font", {
       set(this: CanvasRenderingContext2D, value: string) {
         const changed = css.value("font", String(value));
         hideInstalled();
-        font.set!.call(this, changed ?? value);
+        native.call(this, changed ?? value);
       },
     });
   }
-
-  window.FontFace = new Proxy(Face, {
-    construct(target, [family, source, ...rest]: [string, string | BufferSource, FontFaceDescriptors?], self) {
-      return Reflect.construct(target, [family, typeof source === "string" ? (css.source(source) ?? source) : source, ...rest], self) as FontFace;
-    },
-  });
 
   watch(document);
 }

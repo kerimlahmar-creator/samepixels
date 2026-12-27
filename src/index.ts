@@ -2,7 +2,7 @@ import { type BrowserContext, expect, type Fixtures, type PlaywrightTestArgs, ty
 import { cssRewriter } from "./css/rewrite";
 import { changeNetwork } from "./network";
 import { runtime } from "./page/runtime";
-import { pageOptions } from "./standins";
+import { BRIDGE, pageOptions, standInFile } from "./standins";
 
 /** What Chromium has to be started with. Without it, Linux moves letters to whole pixels. */
 export const launchArgs = ["--font-render-hinting=none"];
@@ -13,6 +13,7 @@ export interface SamePixelsOptions {}
 export async function samepixels(context: BrowserContext, _options: SamePixelsOptions = {}): Promise<void> {
   const page = pageOptions();
   await changeNetwork(context, page.css);
+  await context.exposeFunction(BRIDGE, (files: string[]) => files.map((file) => standInFile(file)?.toString("base64")));
   await context.addInitScript({ content: `(${runtime.toString()})(${JSON.stringify(page)}, ${cssRewriter.toString()});` });
 }
 

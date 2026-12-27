@@ -19,24 +19,33 @@ export interface CssOptions {
   caption: string;
   /** The address of a stand-in for `local("Arial")`, if there is one. */
   local: Record<string, string>;
+  /** What to put behind the address of a font to get a bold version of it. */
+  boldNote: string;
 }
 
+/** Converts a font that is part of the CSS, as a `data:` address, and returns its new address. */
+export type Embed = (address: string, bold: boolean) => string;
+
 export interface CssRewriter {
-  /** A whole stylesheet, or one rule. */
+  /** A whole stylesheet. */
   sheet(css: string): string;
+  /** One rule, which stays one rule. */
+  rule(css: string): string;
   /** Makes our layer the weakest one in a stylesheet that has layers of its own. */
   weakest(css: string): string;
   /** One declaration's value. Returns undefined if it can stay as it is. */
   value(property: string, value: string): string | undefined;
   /** What to declare next to a property, if anything. */
   companion(property: string, value: string): Record<string, string> | undefined;
-  /** The `src` of an `@font-face` rule. Returns undefined if it can stay as it is. */
-  source(src: string): string | undefined;
+  /** The `src` of an `@font-face` rule, or of the one that stands in for its bold version. */
+  source(src: string, bold?: boolean): string;
+  /** The weight for that second rule. Returns undefined if the browser doesn't have to make this font bold. */
+  boldWeight(weight: string): string | undefined;
   /** The names that came up of fonts that may be installed on some computers only. */
   families: Set<string>;
 }
 
-export function cssRewriter(options: CssOptions): CssRewriter {
+export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const families = new Set<string>();
 
   const WIDE = /^(?:inherit|initial|unset|revert|revert-layer)$/i;
@@ -184,6 +193,8 @@ export function cssRewriter(options: CssOptions): CssRewriter {
     switch (property) {
       case "font-family":
         if (/^initial$/i.test(withoutComments(value))) return options.standard;
+        // One step back from the page's styles are ours, and only then the browser's own.
+        if (/^revert$/i.test(withoutComments(value))) return "revert-layer";
         return WIDE.test(withoutComments(value)) ? undefined : list(value, true);
       case "font":
         return WIDE.test(withoutComments(value)) ? undefined : shorthand(value);
@@ -208,7 +219,10 @@ export function cssRewriter(options: CssOptions): CssRewriter {
    */
   function fontOnly(property: string, value: string): string {
     const result = change(property, value) ?? value;
-    if (property === "font-family") return WIDE.test(withoutComments(value)) ? "initial" : result.trim();
+    if (property === "font-family") {
+      if (/^revert(?:-layer)?$/i.test(result.trim())) return "revert-layer";
+      return WIDE.test(withoutComments(result)) ? "initial" : result.trim();
+    }
     const start = startOfList(result);
     if (start !== undefined) return result.slice(start).trim();
     // All of `font: var(--code)` is somewhere else, and so is the list.
@@ -235,23 +249,62 @@ export function cssRewriter(options: CssOptions): CssRewriter {
       case "font":
         return { "--samepixels-code": fontOnly(name, value) };
       case "all":
-        return /^(?:initial|revert)$/.test(plain) ? { "font-family": options.standard } : undefined;
+        if (plain === "initial") return { "--samepixels-native": "initial", "font-family": options.standard, "--samepixels-code": options.standard };
+        if (plain === "revert") return { "--samepixels-native": "revert-layer", "font-family": "revert-layer", "--samepixels-code": "revert-layer" };
+        return /^(?:inherit|unset)$/.test(plain) ? { "--samepixels-code": "initial", "--samepixels-native": "initial" } : undefined;
     }
     return undefined;
   }
 
-  /** Fonts from the computer that the CSS asks for by name, as `local("Arial")`, are on some computers only. */
-  function source(src: string): string | undefined {
-    if (!/local\(/i.test(src)) return undefined;
+  /**
+   * Fonts from the computer that the CSS asks for by name, as `local("Arial")`, are on some computers only, so they go. For bold,
+   * the address of each file gets a note, and the add-on answers it with a bold version.
+   */
+  function source(src: string, bold = false): string {
     const kept: string[] = [];
+    const boldOnes: string[] = [];
     let standIn: string | undefined;
     for (const part of split(src, ",")) {
       const local = /^\s*local\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part);
-      if (local) standIn ??= options.local[unescape(local[2]!).toLowerCase()];
-      else kept.push(part);
+      if (local) {
+        standIn ??= options.local[unescape(local[2]!).toLowerCase()];
+        continue;
+      }
+      const address = unescape(/^\s*url\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part)?.[2] ?? "");
+      if (/^data:/i.test(address)) {
+        kept.push(part.replace(/url\([^]*?\)/i, () => `url("${embed(address, bold)}")`));
+      } else {
+        kept.push(part);
+        if (bold && address) boldOnes.push(`url("${withNote(address)}")`);
+      }
     }
-    if (kept.length) return kept.join(",").trim();
-    return standIn ? `url("${standIn}")` : 'local("samepixels: no such font")';
+    if (!kept.length && standIn) kept.push(`url("${bold ? withNote(standIn) : standIn}")`);
+    // If the bold version can't be loaded, the regular one is still better than another font.
+    return [...boldOnes, ...kept].join(",").trim() || 'local("samepixels: no such font")';
+  }
+
+  const withNote = (address: string) =>
+    address.replace(/["\\\n]/g, encodeURIComponent).replace(/#|$/, (end) => (address.split("#")[0]!.includes("?") ? "&" : "?") + options.boldNote + end);
+
+  /**
+   * Browsers make a font bold themselves if there is no bold version of it, but not a font with color glyphs. So every font that
+   * isn't bold gets a second rule, for a bold version. Its weight is just above 500: any font that is bold enough comes before it,
+   * and it comes before all others. The bolder the original, the higher the weight, because browsers start with the boldest too.
+   */
+  function boldWeight(weight: string): string | undefined {
+    const last = withoutComments(weight).toLowerCase().split(/\s+/).pop()!;
+    const heaviest = last === "" || last === "normal" ? 400 : last === "bold" ? 700 : Number(last);
+    return heaviest < 600 ? String(500 + heaviest / 10) : undefined;
+  }
+
+  /** The second rule for an `@font-face` rule. */
+  function boldRule(prelude: string, declarations: [property: string, value: string][]): string {
+    const get = (name: string) => declarations.filter(([property]) => property.toLowerCase() === name).pop()?.[1] ?? "";
+    const weight = boldWeight(get("font-weight"));
+    const src = get("src");
+    if (!weight || !/url\(|local\(/i.test(src) || src.includes(options.boldNote)) return "";
+    const others = declarations.filter(([property]) => !/^(?:src|font-weight)$/i.test(property)).map(([property, value]) => `${property}:${value}`);
+    return `${prelude.trim()}{${[...others, `font-weight:${weight}`, `src:${source(src, true)}`].join(";")}}`;
   }
 
   function sheet(css: string): string {
@@ -264,6 +317,7 @@ export function cssRewriter(options: CssOptions): CssRewriter {
 
     // For every open block: does it hold declarations for elements, is it a font, or is it something else?
     const blocks: ("elements" | "font" | "other")[] = [];
+    let font: { prelude: string; declarations: [string, string][] } = { prelude: "", declarations: [] };
     let at = 0;
     while (at < css.length) {
       const char = css[at]!;
@@ -272,8 +326,11 @@ export function cssRewriter(options: CssOptions): CssRewriter {
         continue;
       }
       if (char === "}") {
-        blocks.pop();
         at++;
+        if (blocks.pop() === "font") {
+          const next = /^\s*@font-face\s*\{[^}]*/i.exec(css.slice(at, at + 5000))?.[0] ?? "";
+          if (!next.includes(options.boldNote)) put(at, at, boldRule(font.prelude, font.declarations));
+        }
         continue;
       }
 
@@ -283,6 +340,7 @@ export function cssRewriter(options: CssOptions): CssRewriter {
       if (css[end] === "{") {
         const prelude = css.slice(at, end);
         blocks.push(block === "other" ? "other" : /^@font-face\b/i.test(prelude) ? "font" : OTHER_RULES.test(prelude) ? "other" : "elements");
+        font = { prelude, declarations: [] };
         at = end + 1;
         continue;
       }
@@ -292,13 +350,14 @@ export function cssRewriter(options: CssOptions): CssRewriter {
           const property = withoutComments(css.slice(at, colon));
           const text = css.slice(colon + 1, end);
           if (block === "font") {
-            const changed = property.toLowerCase() === "src" ? source(text) : undefined;
-            if (changed !== undefined) put(colon + 1, end, changed);
+            font.declarations.push([property, text]);
+            if (property.toLowerCase() === "src" && /local\(|\bdata:/i.test(text)) put(colon + 1, end, source(text));
           } else {
             const changed = value(property, text);
             if (changed !== undefined) put(colon + 1, end, changed);
             const important = IMPORTANT.test(text) ? "!important" : "";
-            const more = Object.entries(companion(property, text) ?? {});
+            const isDone = /^\s*;\s*--samepixels-/.test(css.slice(end, end + 40));
+            const more = isDone ? [] : Object.entries(companion(property, text) ?? {});
             if (more.length) put(end, end, more.map(([name, text]) => `;${name}:${text}${important}`).join(""));
           }
         }
@@ -316,5 +375,10 @@ export function cssRewriter(options: CssOptions): CssRewriter {
     return `${charset}@layer samepixels;${css.slice(charset.length)}`;
   }
 
-  return { sheet, weakest, value, companion, source, families };
+  function rule(css: string): string {
+    const result = sheet(css);
+    return /^\s*@font-face\b/i.test(css) && result.includes(options.boldNote) && !css.includes(options.boldNote) ? `@media all{${result}}` : result;
+  }
+
+  return { sheet, rule, weakest, value, companion, source, boldWeight, families };
 }

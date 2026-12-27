@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
-import { type CssOptions, cssRewriter } from "./css/rewrite";
+import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
 import { convertFont } from "./font/convert";
-import { PATH, standInFile } from "./standins";
+import { BOLD_NOTE, PATH, standInFile } from "./standins";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
 type Matcher = Parameters<BrowserContext["route"]>[0];
@@ -21,37 +21,54 @@ export interface Network {
   problems: Map<string, string>;
 }
 
+const NOTE = new RegExp(`[?&]${BOLD_NOTE}(?=#|$)`);
+
 export async function changeNetwork(context: BrowserContext, css: CssOptions): Promise<Network> {
   const problems = new Map<string, string>();
+  /** The fonts as they came from the network. A test may have answered them itself, and only once. */
+  const originals = new Map<string, Buffer>();
 
   /** Answers a request with a changed version of what it asked for. */
   async function answer(route: Route, options: Fulfillment | undefined): Promise<void> {
     const request = route.request();
     if (options && (options.status ?? options.response?.status() ?? 200) !== 200) return route.fulfill(options);
-    const original = options ? await bodyOf(options) : undefined;
-    const response = options ? options.response : isFile(request) ? undefined : await route.fetch();
+    const url = request.url().replace(NOTE, "");
+    const bold = url !== request.url();
+    const known = (options && (await bodyOf(options))) ?? (bold ? originals.get(url) : undefined);
+    const response = options?.response ?? (known || isFile(request) ? undefined : await route.fetch({ url }));
     if (!options && response && !response.ok()) return route.fulfill({ response });
 
-    const body = original ?? (response ? await response.body() : await readFile(fileURLToPath(request.url())));
+    const body = known ?? (response ? await response.body() : await readFile(fileURLToPath(url)));
     const headers = { ...response?.headers(), ...lowerCase(options?.headers) };
     if (options?.contentType) headers["content-type"] = options.contentType;
     delete headers["content-length"];
     delete headers["content-encoding"];
     if (request.resourceType() === "font") {
-      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "font/ttf" }, body: convert(request.url(), body) });
+      if (originals.size >= ENOUGH) originals.clear();
+      originals.set(url, body);
+      if (bold) headers["access-control-allow-origin"] ??= "*";
+      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "font/ttf" }, body: convert(url, body, bold) });
     } else {
       const text = decode(body, headers["content-type"]);
-      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "text/css; charset=utf-8" }, body: changeSheet(text, css) });
+      await route.fulfill({ status: 200, headers: { ...headers, "content-type": "text/css; charset=utf-8" }, body: changeSheet(text, css, embed) });
     }
   }
 
-  function convert(url: string, body: Buffer): Buffer {
+  function convert(url: string, body: Buffer, bold: boolean): Buffer {
     try {
-      return convertOnce(body);
+      return convertOnce(body, bold);
     } catch (error) {
       problems.set(url.startsWith("data:") ? "a font inside the page's CSS" : url, (error as Error).message);
       return body;
     }
+  }
+
+  const embed: Embed = (address, bold) => `data:font/ttf;base64,${convert(address, bytesOf(address), bold).toString("base64")}`;
+
+  /** What the pages ask us for: our own fonts, and new versions of fonts that only exist inside a page. */
+  function ownFile(path: string, bold: boolean): Buffer | undefined {
+    if (!path.startsWith("data:")) return standInFile(path, bold);
+    return convert(path, bytesOf(path), bold);
   }
 
   const own: Handler = async (route, request) => {
@@ -59,7 +76,7 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
       const { pathname } = new URL(request.url());
       const at = pathname.indexOf(PATH);
       if (at >= 0) {
-        const body = standInFile(decodeURIComponent(pathname.slice(at + PATH.length)));
+        const body = ownFile(decodeURIComponent(pathname.slice(at + PATH.length)), NOTE.test(request.url()));
         const headers = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
         await (body ? route.fulfill({ contentType: "font/ttf", headers, body }) : route.abort());
       } else if (isOurs(request)) await answer(route, undefined);
@@ -124,6 +141,13 @@ async function bodyOf({ body, json, path, response }: Fulfillment): Promise<Buff
   return response ? undefined : Buffer.alloc(0);
 }
 
+/** The bytes in a `data:` address. */
+function bytesOf(address: string): Buffer {
+  const comma = address.indexOf(",");
+  const data = decodeURIComponent(address.slice(comma + 1));
+  return /;\s*base64\s*$/i.test(address.slice(0, comma)) ? Buffer.from(data, "base64") : Buffer.from(data, "latin1");
+}
+
 const lowerCase = (headers: Record<string, string> = {}) =>
   Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 
@@ -131,19 +155,20 @@ const fonts = new Map<string, Buffer>();
 const ENOUGH = 200;
 
 /** Tests load the same few fonts again and again. */
-function convertOnce(file: Buffer): Buffer {
-  const key = createHash("sha1").update(file).digest("base64");
+function convertOnce(file: Buffer, bold: boolean): Buffer {
+  const key = `${createHash("sha1").update(file).digest("base64")} ${bold}`;
   let font = fonts.get(key);
   if (!font) {
-    font = convertFont(file) ?? file;
+    font = convertFont(file, bold) ?? file;
     if (fonts.size >= ENOUGH) fonts.clear();
     fonts.set(key, font);
   }
   return font;
 }
 
-function changeSheet(text: string, options: CssOptions): string {
-  const css = cssRewriter({ ...options, local: Object.fromEntries(Object.entries(options.local).map(([name, file]) => [name, PATH + file])) });
+function changeSheet(text: string, options: CssOptions, embed: Embed): string {
+  const local = Object.fromEntries(Object.entries(options.local).map(([name, file]) => [name, PATH + file]));
+  const css = cssRewriter({ ...options, local }, embed);
   const changed = css.weakest(css.sheet(text));
   const hidden = [...css.families].map((family) => {
     const name = family.replace(/["\\]/g, "\\$&").replace(/\n/g, " ");

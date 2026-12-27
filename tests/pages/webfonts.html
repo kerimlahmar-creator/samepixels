@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Web fonts</title>
+<link rel="stylesheet" href="webfonts.css" />
+<style>
+  @font-face { font-family: Styled; src: url("/node_modules/@ibm/plex-sans/fonts/complete/woff/IBMPlexSans-Regular.woff") }
+  @font-face { font-family: Icons; src: url("/node_modules/bootstrap-icons/font/fonts/bootstrap-icons.woff2") }
+  @font-face { font-family: Variable; font-weight: 100 900; src: url("/node_modules/@fontsource-variable/roboto-flex/files/roboto-flex-latin-wght-normal.woff2") }
+  @font-face { font-family: "Fallback"; src: local("Arial"); ascent-override: 90%; size-adjust: 107% }
+  @font-face { font-family: Arial; src: url("/node_modules/@fontsource/lora/files/lora-latin-700-normal.woff2") }
+  @font-face { font-family: Missing; src: url("missing.woff2") }
+  body { margin: 16px; width: 760px; font: 16px/1.5 Linked, serif }
+  p { margin: 0 0 8px }
+  .icons { font-family: Icons; font-size: 24px }
+</style>
+<p class="linked">From a linked stylesheet: Hamburgefonstiv, <i>italic</i>, <b>made bold by the browser</b>, fi ffl AVATAR</p>
+<p style="font-family: Styled">From a style element, as WOFF: Hamburgefonstiv, <i>slanted by the browser</i></p>
+<p style="font-family: Variable">Variable: <span style="font-weight: 100">100</span> <span style="font-weight: 350">350</span> <span style="font-weight: 600">600</span> <span style="font-weight: 900">900</span> <span style="font-variation-settings: 'wght' 777">777</span></p>
+<p style="font-family: Fallback, sans-serif">A resized fallback font, made from Arial</p>
+<p style="font-family: Arial">The page's own font called Arial, which is Lora</p>
+<p style="font-family: Missing, sans-serif">A font that is missing on the server</p>
+<p class="icons">&#xf4e1; &#xf52a; &#xf3e5; &#xf287;</p>
+<p>Zoë’s “quotes” – 12 × 3 = 36 € · ❤️ ✔ and 日本 that nothing covers</p>
+<p style="font-size: 9px">Tiny text at nine pixels, where rounding shows the most.</p>
+<p style="font-size: 11.3px; letter-spacing: .3px; opacity: .7">Letters spaced out at an odd size and see-through.</p>
+<p style="font-size: 40px; line-height: 1.1; color: transparent; background: linear-gradient(90deg, #c33, #36c); background-clip: text">Gradient text</p>
+<p style="transform: rotate(-2deg) scale(1.05); transform-origin: 0 0">Turned and scaled text</p>
+<p style="text-shadow: 1px 1px 2px #0008; text-decoration: underline wavy #c33">Shadow and a wavy line under gjpqy</p>

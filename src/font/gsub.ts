@@ -19,8 +19,12 @@ interface Script {
   languages: Language[];
 }
 
-/** "Draw glyph `to` where glyph `from` stands." The kind of rule, its one part, what that part puts in, and which glyph it is for. */
-export const replaceGlyph = (from: number, to: number): Buffer => u16(1, 0, 1, 8, 2, 8, 1, to, 1, 1, from);
+/** "Draw glyph `to` where glyph `from` stands", for a few glyphs. The first ones have to be in order. */
+export function replaceGlyphs(pairs: [from: number, to: number][]): Buffer {
+  const list = 6 + 2 * pairs.length;
+  // The kind of rule and its one part. The part says what goes in, and then which glyphs it is for.
+  return u16(1, 0, 1, 8, 2, list, pairs.length, ...pairs.map(([, to]) => to), 1, pairs.length, ...pairs.map(([from]) => from));
+}
 
 /** Returns undefined for the rare table that has no room left for another rule. */
 export function addFirstRule(gsub: Buffer | undefined, rule: Buffer): Buffer | undefined {

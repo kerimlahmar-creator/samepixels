@@ -1,5 +1,5 @@
 /** The table that says which glyph stands for which character. */
-import { u16, u32 } from "./bytes";
+import { u16, u24, u32 } from "./bytes";
 
 export interface CharacterMap {
   glyphs: Map<number, number>;
@@ -80,4 +80,29 @@ export function writeCharacterMap({ glyphs, variations }: CharacterMap): Buffer 
   if (!variations) return Buffer.concat([u16(0, 1, 3, 10), u32(12), main]);
   const header = 4 + 2 * 8;
   return Buffer.concat([u16(0, 2, 0, 5), u32(header + main.length), u16(3, 10), u32(header), main, variations]);
+}
+
+/**
+ * Says which glyph stands for each of the characters if a variation selector follows. The characters have to be in order. If the
+ * font has something to say about that selector already, that stays.
+ */
+export function addVariations(map: CharacterMap, selector: number, characters: number[], glyph: number): void {
+  const old = map.variations ?? Buffer.concat([u16(14), u32(10, 0)]);
+  const count = old.readUInt32BE(6);
+  const size = 11;
+  const records = Array.from({ length: count }, (_, i) => Buffer.from(old.subarray(10 + size * i, 10 + size * (i + 1))));
+  const selectorOf = (record: Buffer) => record.readUIntBE(0, 3);
+  if (records.some((record) => selectorOf(record) === selector)) return;
+
+  for (const record of records) {
+    for (const field of [3, 7]) {
+      const start = record.readUInt32BE(field);
+      if (start) record.writeUInt32BE(start + size, field);
+    }
+  }
+  records.push(Buffer.concat([u24(selector), u32(0, old.length + size)]));
+  records.sort((a, b) => selectorOf(a) - selectorOf(b));
+  const list = Buffer.concat([u32(characters.length), ...characters.flatMap((character) => [u24(character), u16(glyph)])]);
+  const length = old.length + size + list.length;
+  map.variations = Buffer.concat([u16(14), u32(length, count + 1), ...records, old.subarray(10 + size * count), list]);
 }

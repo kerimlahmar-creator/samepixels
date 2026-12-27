@@ -1,0 +1,3 @@
+@font-face { font-family: "Linked"; src: url("/node_modules/@fontsource/lora/files/lora-latin-400-normal.woff2") format("woff2"), url("nope.woff") format("woff"); }
+@font-face { font-family: "Linked"; font-style: italic; src: url("/node_modules/@fontsource/lora/files/lora-latin-400-italic.woff2"); }
+.linked { font-family: Linked, serif }

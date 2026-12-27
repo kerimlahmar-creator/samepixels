@@ -44,3 +44,5 @@ export class Reader {
     return this.data.subarray(this.at - length, this.at);
   }
 }
+
+export const u24 = (value: number): Buffer => u32(value).subarray(1);

@@ -2,15 +2,17 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { u16, u32 } from "./font/bytes";
-import { readCharacterMap, writeCharacterMap } from "./font/cmap";
 import { paintEveryGlyph } from "./font/convert";
 import { type Font, readFont, writeFont } from "./font/file";
-import { addFirstRule, replaceGlyph } from "./font/gsub";
 import type { CssOptions } from "./css/rewrite";
 import type { PageFont, PageOptions } from "./page/runtime";
 
 /** The add-on answers requests for this path itself. */
 export const PATH = "/__samepixels__/";
+/** What the address of a font ends with if the page needs a bold version of it. */
+export const BOLD_NOTE = "samepixels-bold";
+/** The name of a function that pages can call to get fonts, for the few that may not load any. */
+export const BRIDGE = "__samepixels__";
 
 interface StandIn {
   package: string;
@@ -93,41 +95,21 @@ function facesOf({ package: name, sheets }: StandIn): Face[] {
 
 const packageOf = new Map<string, string>();
 const converted = new Map<string, Buffer>();
+let blank: Buffer | undefined;
 
-/** One of the stand-ins' font files, converted. */
-export function standInFile(file: string): Buffer | undefined {
+/** One of the stand-ins' font files, converted, or the font that hides others. */
+export function standInFile(file: string, bold = false): Buffer | undefined {
+  if (file === "blank") return (blank ??= blankFont());
   const name = packageOf.get(file);
   if (!name) return undefined;
-  let font = converted.get(file);
+  const key = `${file} ${bold}`;
+  let font = converted.get(key);
   if (!font) {
     font = readFileSync(join(dirname(require.resolve(`${name}/package.json`)), "files", file));
-    if (name !== STAND_INS.emoji.package) font = writeFont(paintEveryGlyph(leaveEmoji(readFont(font))));
-    converted.set(file, font);
+    if (name !== STAND_INS.emoji.package) font = writeFont(paintEveryGlyph(readFont(font), bold));
+    converted.set(key, font);
   }
   return font;
-}
-
-const EMOJI_SELECTOR = 0xfe0f;
-
-/**
- * Some characters are both a symbol and an emoji: "\u2764" is a black heart, and with an invisible character after it, a red one.
- * Chromium looks for the red one in fonts with color glyphs, which ours are. So for these pairs, the font names a glyph of their
- * own, and then has a rule that turns it into "no such glyph". That sends the browser on to the emoji font.
- */
-function leaveEmoji({ flavor, tables }: Font): Font {
-  const characters = readCharacterMap(tables["cmap"]!);
-  const own = characters?.glyphs.get(EMOJI_SELECTOR);
-  if (!characters || own === undefined) return { flavor, tables };
-  const both = [...characters.glyphs.keys()].filter((character) => character > 0xff && /\p{Emoji}/u.test(String.fromCodePoint(character)));
-  const pairs = both.sort((a, b) => a - b).map((character) => Buffer.concat([u32(character).subarray(1), u16(own)]));
-  characters.variations = Buffer.concat([
-    u16(14),
-    u32(25 + 5 * pairs.length, 1),
-    u32(EMOJI_SELECTOR).subarray(1),
-    u32(0, 21, pairs.length),
-    ...pairs,
-  ]);
-  return { flavor, tables: { ...tables, cmap: writeCharacterMap(characters), GSUB: addFirstRule(tables["GSUB"], replaceGlyph(own, 0))! } };
 }
 
 /** Leaves the characters that are emoji first of all, such as "\u26a1", to the emoji font. */
@@ -192,8 +174,8 @@ export function pageOptions(): PageOptions {
     if (regular) for (const each of NAMES[name].split(",")) local[each.trim()] = regular.file;
   }
 
-  const css: CssOptions = { keywords: forEach(KEYWORDS), names: forEach(NAMES), standard: stack("serif"), caption: stack("sans"), local };
-  prepared = { css, data, fonts, blank: embed(blankFont()), base: baseSheet(), path: PATH };
+  const css: CssOptions = { keywords: forEach(KEYWORDS), names: forEach(NAMES), standard: stack("serif"), caption: stack("sans"), local, boldNote: BOLD_NOTE };
+  prepared = { css, data, fonts, blank: embed(standInFile("blank")!), base: baseSheet(), path: PATH, bridge: BRIDGE };
   return prepared;
 }
 

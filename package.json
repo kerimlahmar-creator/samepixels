@@ -3,6 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "commonjs",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && playwright test"
+  },
   "dependencies": {
     "@fontsource-variable/inter": "6.0.0",
     "@fontsource/arimo": "6.0.0",
@@ -13,8 +30,12 @@
     "@fontsource/tinos": "6.0.0"
   },
   "devDependencies": {
+    "@fontsource-variable/roboto-flex": "6.0.0",
+    "@fontsource/lora": "6.0.0",
+    "@ibm/plex-sans": "2.0.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
+    "bootstrap-icons": "1.13.2",
     "typescript": "7.1.2"
   }
 }
