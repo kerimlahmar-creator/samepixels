@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, installedFonts, test } from "samepixels";
+import { expect, installedFonts, samepixels, test } from "samepixels";
 import { describe } from "../../dist/report";
 
 const FONT = "/node_modules/@fontsource/lora/files/lora-latin-400-normal.woff2";
@@ -72,6 +72,34 @@ test("a service worker that answers everything", async ({ page, context }) => {
   await context.setOffline(true);
   await page.reload();
   expect(await page.evaluate(() => document.fonts.load("20px Linked").then(({ length }) => length))).toBeGreaterThan(0);
+});
+
+test("every element keeps its size", async ({ browser }) => {
+  const CODE = [
+    "", "font-family: monospace", "font: 1em monospace", "font: 87.5%/2 monospace", "font-family: monospace, monospace", "font-family: Menlo, monospace",
+    "font-family: inherit", "font-size: 1em", "font-size: 87.5%", "font-size: 20px", "font-size: small", "line-height: 2",
+  ];
+  const SELECT = ["", "line-height: 2", "appearance: none", "font: 15px/2 Arial", "font: 15px/2 Arial; appearance: none", "border: 0; line-height: 40px"];
+  const html = [
+    ...CODE.map((rule, i) => `<style>.code${i} { ${rule} }</style><code class="code${i}">code</code> <pre class="code${i}">pre <code class="code${i}">code</code></pre>`),
+    ...SELECT.map((rule, i) => `<style>.select${i} { ${rule} }</style><select class="select${i}"><option>One</select> <select multiple class="select${i}"><option>One</select>`),
+  ];
+  const sizes: unknown[] = [];
+  for (const isOn of [false, true]) {
+    const context = await browser.newContext();
+    if (isOn) await samepixels(context);
+    const page = await context.newPage();
+    await page.setContent(html.join(""));
+    const measure = () => page.locator("code, pre, select").evaluateAll((all) => all.map((element) => {
+      const { fontSize, lineHeight, height } = getComputedStyle(element);
+      return [element.localName, element.className, fontSize, lineHeight, element.localName === "select" ? height : ""].join(" ");
+    }));
+    const before = await measure();
+    await page.addStyleTag({ content: "body { font-size: 24px } code { font-size: 50% }" });
+    sizes.push([...before, ...(await measure())]);
+    await context.close();
+  }
+  expect(sizes[1]).toEqual(sizes[0]);
 });
 
 test("a stylesheet with a checksum", async ({ page }) => {

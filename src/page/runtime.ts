@@ -420,20 +420,22 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
 
   // --------------------------------------------------------------------------------------------------- Everything on a page
 
-  const CODE = "code, kbd, listing, plaintext, pre, samp, tt, xmp";
-  const INTERESTING = `${CODE}, select, textarea, style, link, [style*="font"], [style*="--"], [style*="appearance"], [style*="hyphens"], [font-family], font[face]`;
+  const INTERESTING = `${options.css.code}, select, textarea, style, link, [style*="font"], [style*="--"], [style*="appearance"], [style*="hyphens"], [font-family], font[face]`;
 
   function fixElement(element: Element): void {
     if (element.matches("style, link")) fixSheet((element as HTMLStyleElement).sheet);
     else if (element.matches("select")) {
       hold(element, "spacing", SELECT.spacing, "add");
+      hold(element, "line", { lineHeight: "var(--samepixels-line, revert-layer)" });
       dropdowns.inside.observe(element);
       dropdowns.outside.observe(element, { box: "border-box" });
     } else if (element.matches("textarea")) {
       if (excess !== 0) areas.observe(element, { box: "border-box" });
-    } else if (element.matches(CODE)) {
+    } else if (element.matches(options.css.code)) {
       // Chromium makes text smaller if its only font is "monospace". This way it still does, because it doesn't hear of the change.
-      hold(element, "code", (element as HTMLElement).style.fontFamily ? undefined : { fontFamily: "var(--samepixels-code, inherit)" });
+      const isPlain = !(element as HTMLElement).style.fontFamily;
+      hold(element, "code", isPlain ? { fontFamily: "var(--samepixels-code, inherit)" } : undefined);
+      hold(element, "size", isPlain ? { fontSize: "0px" } : undefined, "add");
     }
     if (element.hasAttribute("style")) fixInlineStyle(element as HTMLElement);
     if (element.hasAttribute("font-family")) fixAttribute(element, "font-family");

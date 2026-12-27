@@ -21,6 +21,8 @@ export interface CssOptions {
   local: Record<string, string>;
   /** What to put behind the address of a font to get a bold version of it. */
   boldNote: string;
+  /** A selector for the elements that the browser itself gives a "monospace" font. */
+  code: string;
 }
 
 /** Converts a font that is part of the CSS, as a `data:` address, and returns its new address. */
@@ -230,6 +232,18 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return name ? `var(${name}--samepixels)` : "initial";
   }
 
+  /**
+   * Chromium makes text smaller if its only font is "monospace". For code elements it still should, and as they get their font from
+   * the variable, the rule can go on saying just that.
+   */
+  const PLAIN_CODE = `&:where(${options.code})`;
+  function isMonospace(property: string, text: string): boolean {
+    if (!/^font(?:-family)?$/i.test(property)) return false;
+    const value = text.replace(IMPORTANT, "");
+    const list = property.length > 4 ? value : value.slice(startOfList(value) ?? value.length);
+    return /^\s*monospace\s*$/i.test(withoutComments(list));
+  }
+
   function companion(property: string, text: string): Record<string, string> | undefined {
     const value = text.replace(IMPORTANT, "");
     const plain = withoutComments(value).toLowerCase();
@@ -339,7 +353,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
       const end = isVariable ? find(css, at, ";}", true) : find(css, at, ";{}");
       if (css[end] === "{") {
         const prelude = css.slice(at, end);
-        blocks.push(block === "other" ? "other" : /^@font-face\b/i.test(prelude) ? "font" : OTHER_RULES.test(prelude) ? "other" : "elements");
+        blocks.push(block === "other" ? "other" : /^@font-face\b/i.test(prelude) ? "font" : OTHER_RULES.test(prelude) || prelude.startsWith(PLAIN_CODE) ? "other" : "elements");
         font = { prelude, declarations: [] };
         at = end + 1;
         continue;
@@ -357,8 +371,9 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
             if (changed !== undefined) put(colon + 1, end, changed);
             const important = IMPORTANT.test(text) ? "!important" : "";
             const isDone = /^\s*;\s*--samepixels-/.test(css.slice(end, end + 40));
-            const more = isDone ? [] : Object.entries(companion(property, text) ?? {});
-            if (more.length) put(end, end, more.map(([name, text]) => `;${name}:${text}${important}`).join(""));
+            const more = isDone ? [] : Object.entries(companion(property, text) ?? {}).map(([name, text]) => `;${name}:${text}${important}`);
+            if (!isDone && isMonospace(property, text)) more.push(`;${PLAIN_CODE}{font-family:monospace${important}}`);
+            if (more.length) put(end, end, more.join(""));
           }
         }
       }

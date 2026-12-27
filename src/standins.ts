@@ -68,6 +68,8 @@ const NAMES: Record<Name, string> = {
 /** The names that Chromium itself falls back on. They get real fonts, for text that nothing else reaches. */
 const BUILT_IN: Record<string, Name> = { Arial: "sans", Times: "serif", "Times New Roman": "serif" };
 
+const CODE = "code, kbd, listing, plaintext, pre, samp, tt, xmp";
+
 interface Face {
   file: string;
   weight: string;
@@ -234,6 +236,7 @@ export function pageOptions(extra: readonly string[] = []): PageOptions {
     caption: stack("sans"),
     local,
     boldNote: BOLD_NOTE,
+    code: CODE,
   };
   const { boldWeight } = cssRewriter(css, String);
   for (const { file, weight, style, range } of extra.flatMap(facesOfExtra)) {
@@ -263,7 +266,7 @@ function baseSheet(stack: Stack): string {
   :root { font-family: ${stack("serif")} }
   button, input, select, ::file-selector-button { font-family: ${stack("sans")} }
   textarea, input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) { font-family: ${stack("mono")} }
-  code, kbd, listing, plaintext, pre, samp, tt, xmp { --samepixels-code: ${stack("mono")}, monospace }
+  ${CODE} { --samepixels-code: ${stack("mono")}, monospace }
   math { font-family: ${stack("math")}, math }
   :is(audio, video)::-webkit-media-controls-current-time-display { font-family: ${stack("sans")} }
   :is(audio, video)::-webkit-media-controls-time-remaining-display { font-family: ${stack("sans")} }
@@ -285,6 +288,7 @@ function baseSheet(stack: Stack): string {
     --samepixels-arrow-size: var(--samepixels-native) 5px 5px;
     --samepixels-arrow-repeat: var(--samepixels-native) no-repeat;
     --samepixels-arrow-origin: var(--samepixels-native) border-box;
+    --samepixels-line: var(--samepixels-native) normal;
     appearance: var(--samepixels-appearance, none) !important;
     background-color: var(--samepixels-color, revert-layer);
     border-radius: var(--samepixels-radius, revert-layer);

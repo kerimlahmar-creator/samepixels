@@ -10,6 +10,7 @@ const css = cssRewriter({
   caption: "CAPTION",
   local: { arial: "/arial.woff2" },
   boldNote: "BOLD",
+  code: "code, pre",
 }, embed);
 
 const VALUES: [property: string, before: string, after: string | undefined][] = [
@@ -55,6 +56,10 @@ for (const [property, before, after] of VALUES) {
 const SHEETS: Record<string, [before: string, after: string]> = {
   "keeps everything else as it is": ["a { color : red } /* x */\n@media print { b{margin:0 } }", "a { color : red } /* x */\n@media print { b{margin:0 } }"],
   "minified": ["a{color:red;font-family:Arial}b{top:0}", "a{color:red;font-family:Arial, SANS;--samepixels-code:Arial, SANS}b{top:0}"],
+  "nothing but monospace": [
+    "pre{font-family: monospace !important;color:red}a{font: 1em Monospace}",
+    "pre{font-family: MONO, monospace !important;--samepixels-code:MONO, monospace!important;&:where(code, pre){font-family:monospace!important};color:red}a{font: 1em MONO, Monospace;--samepixels-code:MONO, Monospace;&:where(code, pre){font-family:monospace}}",
+  ],
   "important": ["a{font-family:Arial!important}", "a{font-family:Arial, SANS!important;--samepixels-code:Arial, SANS!important}"],
   "inherit": ["a{font:inherit}", "a{font:inherit;--samepixels-code:initial}"],
   "the font part of a shorthand": ["a{font:12px Menlo;}", "a{font:12px Menlo, MONO;--samepixels-code:Menlo, MONO;}"],
