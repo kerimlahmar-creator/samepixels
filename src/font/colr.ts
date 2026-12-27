@@ -49,12 +49,12 @@ function plainDrawings(glyphCount: number): Drawings {
 }
 
 /**
- * Browsers make a font bold by drawing it with a thicker pen. This does it by drawing every outline nine times, a little apart.
- * The nine are black at first, and take on the text color together. Otherwise see-through text would be darker where they overlap.
+ * Browsers make a font bold by drawing it with a thicker pen. This does it by drawing every outline four times, a little apart.
+ * The four are black at first, and take on the text color together. Otherwise see-through text would be darker where they overlap.
  */
 function boldDrawings(glyphCount: number, boldness: number): Drawings {
   const half = Math.round(boldness / 2);
-  const moves = [-half, 0, half].flatMap((x) => [-half, 0, half].map((y) => [x, y] as const));
+  const moves = [[-half, 0], [half, 0], [0, -half], [0, half]] as const;
 
   // Each drawing: put the text color into whatever the layers have painted, then the list of its layers, then the text color.
   const drawings: Buffer[] = [];
@@ -64,7 +64,7 @@ function boldDrawings(glyphCount: number, boldness: number): Drawings {
     drawings.push(Buffer.concat([...paint, ...list, fillWith(TEXT_COLOR)]));
   }
 
-  // The layers of each glyph are nine moves, followed by the black outline that they all move.
+  // The layers of each glyph are four moves, followed by the black outline that they all move.
   const count = glyphCount * moves.length;
   const movesLength = 8 * moves.length;
   const groupLength = movesLength + 6;

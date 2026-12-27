@@ -1,20 +1,28 @@
 import { type BrowserContext, expect, type Fixtures, type PlaywrightTestArgs, type PlaywrightTestOptions, type PlaywrightWorkerArgs, type PlaywrightWorkerOptions, test as base } from "@playwright/test";
 import { cssRewriter } from "./css/rewrite";
-import { changeNetwork } from "./network";
+import { changeNetwork, type Network } from "./network";
 import { runtime } from "./page/runtime";
-import { BRIDGE, pageOptions, standInFile } from "./standins";
+import { describe, installedFonts } from "./report";
+import { BRIDGE, pageOptions, standInAt } from "./standins";
 
 /** What Chromium has to be started with. Without it, Linux moves letters to whole pixels. */
 export const launchArgs = ["--font-render-hinting=none"];
 
-export interface SamePixelsOptions {}
+export interface SamePixelsOptions {
+  /**
+   * Fonts for characters that the built-in ones don't have, such as Chinese, Japanese, Arabic or Hindi. Each one is a font file, or
+   * a stylesheet with `@font-face` rules, for example "@fontsource/noto-sans-jp/400.css".
+   */
+  fonts?: string[];
+}
 
 /** Makes the pages of a browser context look the same on every system. Call it before opening any. */
-export async function samepixels(context: BrowserContext, _options: SamePixelsOptions = {}): Promise<void> {
-  const page = pageOptions();
-  await changeNetwork(context, page.css);
-  await context.exposeFunction(BRIDGE, (files: string[]) => files.map((file) => standInFile(file)?.toString("base64")));
+export async function samepixels(context: BrowserContext, { fonts = [] }: SamePixelsOptions = {}): Promise<Network> {
+  const page = pageOptions(fonts);
+  const network = await changeNetwork(context, page.css);
+  await context.exposeFunction(BRIDGE, (files: string[]) => files.map((file) => standInAt(file)?.toString("base64")));
   await context.addInitScript({ content: `(${runtime.toString()})(${JSON.stringify(page)}, ${cssRewriter.toString()});` });
+  return network;
 }
 
 export interface SamePixelsFixtures {
@@ -35,9 +43,13 @@ export const fixtures: Fixtures<Own, {}, PlaywrightTestArgs & PlaywrightTestOpti
     { scope: "worker" },
   ],
 
-  context: async ({ context, samepixels: options, browserName, headless, channel }, use) => {
-    if (options && browserName === "chromium" && headless && !channel) await samepixels(context, options);
+  context: async ({ context, samepixels: options, browserName }, use, testInfo) => {
+    if (!options || browserName !== "chromium") return use(context);
+    const { problems } = await samepixels(context, options);
     await use(context);
+    if (testInfo.status === testInfo.expectedStatus) return;
+    const report = await describe(context, problems);
+    if (report) await testInfo.attach("samepixels", { body: report, contentType: "text/plain" });
   },
 
   // One set of screenshots for all systems, so their names must not contain the system.
@@ -51,4 +63,4 @@ export const fixtures: Fixtures<Own, {}, PlaywrightTestArgs & PlaywrightTestOpti
 };
 
 export const test = base.extend<Own>(fixtures);
-export { expect };
+export { expect, installedFonts };

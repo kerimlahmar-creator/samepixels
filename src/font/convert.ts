@@ -26,8 +26,8 @@ const NARROW_SPACE = 0x202f;
 const LETTER_X = 0x78;
 const EMOJI_SELECTOR = 0xfe0f;
 
-/** How much thicker letters get if the browser has to make them bold, as a part of the font size. Chromium has it between 1/24 and 1/32. */
-const BOLD = 1 / 26;
+/** How much thicker letters get if the browser has to make them bold, as a part of the font size. */
+const BOLD = 1 / 36;
 
 /** Returns undefined for a font that is made of color glyphs already, such as an emoji font. */
 export function convertFont(file: Buffer, bold = false): Buffer | undefined {
@@ -50,7 +50,7 @@ export function paintEveryGlyph({ flavor, tables: old }: Font, bold = false): Fo
 
   const characters = readCharacterMap(tables["cmap"]!);
   if (characters) {
-    // Chromium on macOS writes times like "9:30 AM" with a narrow space, and the others with an ordinary one.
+    // Times like "9:30 AM" have an ordinary space on macOS, and a narrow one everywhere else.
     const space = characters.glyphs.get(SPACE);
     if (space !== undefined) characters.glyphs.set(NARROW_SPACE, space);
     addDecoys(tables, [decoyForX(tables, characters), decoyForEmoji(characters)]);

@@ -81,7 +81,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   const { insertRule, deleteRule, replaceSync, replace } = CSSStyleSheet.prototype;
   const Face = window.FontFace;
   const FaceSet = Object.getPrototypeOf(document.fonts) as FontFaceSet;
-  const { add, clear, delete: remove, has, values } = FaceSet;
+  const { add, clear, delete: remove, has, load, values } = FaceSet;
 
   // ---------------------------------------------------------------------------------------------------------------- Fonts
 
@@ -93,11 +93,12 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   const files: Uint8Array<ArrayBuffer>[] = [];
   const file = (index: number) => (files[index] ??= decode(options.data[index]!));
 
-  const ours = new Set<FontFace>();
-  function addFont({ family, source, weight = "400", style = "normal", stretch = "normal", range = "U+0-10FFFF" }: PageFont, data?: BufferSource): FontFace {
+  const ours = new Map<FontFace, PageFont>();
+  function addFont(font: PageFont, data?: BufferSource): FontFace {
+    const { family, source, weight = "400", style = "normal", stretch = "normal", range = "U+0-10FFFF" } = font;
     const from = data ?? (typeof source === "number" ? file(source) : `url("${origin}${options.path}${source}")`);
     const face = new Face(family, from, { weight, style, stretch, unicodeRange: range });
-    ours.add(face);
+    ours.set(face, font);
     add.call(document.fonts, face);
     return face;
   }
@@ -139,16 +140,40 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   let mayLoad = true;
   const later = options.fonts.filter(({ source }) => typeof source === "string");
   const scout = addFont({ family: "samepixels scout", source: "blank", range: NOTHING });
-  scout.load().then(
-    () => later.forEach((font) => addStandIn(font)),
-    async () => {
-      mayLoad = false;
-      const names = [...new Set(later.map(({ source }) => source as string))];
-      const data = (await bridge?.(names)) ?? [];
-      const loaded = new Map(names.map((name, i) => [name, data[i] === undefined ? undefined : decode(data[i])]));
-      for (const font of later) if (loaded.get(font.source as string)) addStandIn(font, loaded.get(font.source as string));
-    },
-  );
+  scout.load().then(addLater, async () => {
+    mayLoad = false;
+    const names = [...new Set(later.map(({ source }) => source as string))];
+    const data = (await bridge?.(names)) ?? [];
+    const loaded = new Map(names.map((name, i) => [name, data[i] === undefined ? undefined : decode(data[i])]));
+    for (const font of later) if (loaded.get(font.source as string)) addStandIn(font, loaded.get(font.source as string));
+  });
+  let isAdded = false;
+  function addLater(): void {
+    if (!isAdded) for (const font of later) addStandIn(font);
+    isAdded = true;
+  }
+
+  /** Loads the stand-ins for a text at once, while the page's scripts wait. */
+  const UNUSUAL = /[^\0-\xff\u2013\u2014\u2018-\u201e\u2022\u2026\u20ac\u2122]/;
+  function loadNow(font: string, text: string): void {
+    if (!mayLoad || !UNUSUAL.test(text)) return;
+    addLater();
+    load.call(document.fonts, font, text).catch(() => undefined);
+    for (const [face, description] of ours) {
+      if (face.status !== "loading" || face === scout) continue;
+      const request = new XMLHttpRequest();
+      try {
+        request.open("GET", origin + options.path + (description.source as string), false);
+        request.overrideMimeType("text/plain; charset=x-user-defined");
+        request.send();
+      } catch {
+        return;
+      }
+      ours.delete(face);
+      remove.call(document.fonts, face);
+      addStandIn(description, Uint8Array.from(request.responseText, (char) => char.charCodeAt(0)));
+    }
+  }
 
   // A script that goes through all fonts, for example to load every one of them, should not come across ours.
   function* visible(set: FontFaceSet): Generator<FontFace> {
@@ -204,7 +229,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   patch(FaceSet, "clear", {
     value: function (this: FontFaceSet) {
       clear.call(this);
-      if (this === document.fonts) for (const face of ours) add.call(this, face);
+      if (this === document.fonts) for (const face of ours.keys()) add.call(this, face);
     },
   });
 
@@ -378,16 +403,20 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     return width - 15;
   };
   const areas = new ResizeObserver((entries) => {
-    for (const { target } of entries) {
-      if (!(target instanceof HTMLTextAreaElement) || !target.isConnected) continue;
-      excess ??= measureScrollbar();
-      if (!excess) return areas.disconnect();
-      hold(target, "width", undefined);
-      const isAuto = String(target.computedStyleMap().get("width")) === "auto";
-      const parent = target.parentElement ? getComputedStyle(target.parentElement).display : "";
-      if (isAuto && !/flex|grid/.test(parent)) hold(target, "width", { width: `calc-size(auto, size - ${excess}px)` });
-    }
+    // An observer that changes sizes itself makes the browser complain, so that waits for the next frame.
+    requestAnimationFrame(() => entries.forEach(({ target }) => target.isConnected && fixArea(target as HTMLTextAreaElement)));
   });
+  function fixArea(area: HTMLTextAreaElement): void {
+    excess ??= measureScrollbar();
+    if (!excess) return areas.disconnect();
+    hold(area, "width", undefined);
+    if (String(area.computedStyleMap().get("width")) !== "auto") return;
+    // Only if the scrollbar counts, which it doesn't where a flexbox or a grid decides the width.
+    const { width } = area.getBoundingClientRect();
+    hold(area, "width", { width: "max-content" });
+    const isOwn = area.getBoundingClientRect().width === width;
+    hold(area, "width", isOwn ? { width: `calc-size(max-content, size - ${excess}px)` } : undefined);
+  }
 
   // --------------------------------------------------------------------------------------------------- Everything on a page
 
@@ -401,7 +430,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
       dropdowns.inside.observe(element);
       dropdowns.outside.observe(element, { box: "border-box" });
     } else if (element.matches("textarea")) {
-      if (excess !== 0) areas.observe(element);
+      if (excess !== 0) areas.observe(element, { box: "border-box" });
     } else if (element.matches(CODE)) {
       // Chromium makes text smaller if its only font is "monospace". This way it still does, because it doesn't hear of the change.
       hold(element, "code", (element as HTMLElement).style.fontFamily ? undefined : { fontFamily: "var(--samepixels-code, inherit)" });
@@ -479,16 +508,27 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
 
   // -------------------------------------------------------------------------------------------------------------- Scripts
 
-  for (const Context of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D]) {
-    const native = Context && Object.getOwnPropertyDescriptor(Context.prototype, "font")?.set;
-    if (!native) continue;
-    patch(Context.prototype, "font", {
-      set(this: CanvasRenderingContext2D, value: string) {
+  type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  for (const { prototype } of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D] as { prototype: Context2D }[]) {
+    const setFont = Object.getOwnPropertyDescriptor(prototype, "font")!.set!;
+    patch(prototype, "font", {
+      set(this: Context2D, value: string) {
         const changed = css.value("font", String(value));
         hideInstalled();
-        native.call(this, changed ?? value);
+        setFont.call(this, changed ?? value);
       },
     });
+    // What is on a canvas stays there, even if the right font arrives a moment later.
+    for (const name of ["fillText", "strokeText", "measureText"] as const) {
+      const native = prototype[name] as (text: string, ...more: unknown[]) => unknown;
+      patch(prototype, name, {
+        value: function (this: Context2D, text: string, ...more: unknown[]) {
+          if (!this.font.includes("samepixels ")) this.font = this.font; // no script has set one yet
+          loadNow(this.font, String(text));
+          return native.call(this, text, ...more);
+        },
+      });
+    }
   }
 
   watch(document);

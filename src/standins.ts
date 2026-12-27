@@ -1,16 +1,17 @@
 /** The open fonts that stand in for the fonts that come with macOS, Windows and Linux. */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { u16, u32 } from "./font/bytes";
-import { paintEveryGlyph } from "./font/convert";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { tagAt, u16, u32 } from "./font/bytes";
+import { convertFont } from "./font/convert";
 import { type Font, readFont, writeFont } from "./font/file";
-import type { CssOptions } from "./css/rewrite";
+import { type CssOptions, cssRewriter } from "./css/rewrite";
 import type { PageFont, PageOptions } from "./page/runtime";
 
 /** The add-on answers requests for this path itself. */
 export const PATH = "/__samepixels__/";
 /** What the address of a font ends with if the page needs a bold version of it. */
 export const BOLD_NOTE = "samepixels-bold";
+export const NOTE = new RegExp(`[?&]${BOLD_NOTE}(?=#|$)`);
 /** The name of a function that pages can call to get fonts, for the few that may not load any. */
 export const BRIDGE = "__samepixels__";
 
@@ -18,18 +19,18 @@ interface StandIn {
   package: string;
   /** The package's stylesheets, which say which characters each font file has. */
   sheets: string[];
-  /** What to fall back on for characters that it doesn't have. */
-  then: Name[];
+  /** What to fall back on for characters that it doesn't have. The extra ones are the user's own. */
+  then: (Name | "extra")[];
 }
 type Name = "sans" | "ui" | "serif" | "georgia" | "mono" | "symbols" | "emoji";
 
 const FOUR = ["400.css", "400-italic.css", "700.css", "700-italic.css"];
 const STAND_INS: Record<Name, StandIn> = {
-  sans: { package: "@fontsource/arimo", sheets: FOUR, then: ["symbols", "emoji"] },
-  ui: { package: "@fontsource-variable/inter", sheets: ["wght.css", "wght-italic.css"], then: ["sans", "symbols", "emoji"] },
-  serif: { package: "@fontsource/tinos", sheets: FOUR, then: ["symbols", "emoji"] },
-  georgia: { package: "@fontsource/gelasio", sheets: FOUR, then: ["serif", "symbols", "emoji"] },
-  mono: { package: "@fontsource/cousine", sheets: FOUR, then: ["symbols", "emoji"] },
+  sans: { package: "@fontsource/arimo", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
+  ui: { package: "@fontsource-variable/inter", sheets: ["wght.css", "wght-italic.css"], then: ["sans", "extra", "symbols", "emoji"] },
+  serif: { package: "@fontsource/tinos", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
+  georgia: { package: "@fontsource/gelasio", sheets: FOUR, then: ["serif", "extra", "symbols", "emoji"] },
+  mono: { package: "@fontsource/cousine", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
   symbols: { package: "@fontsource/dejavu-sans", sheets: ["400.css", "700.css"], then: ["emoji"] },
   emoji: { package: "@fontsource/noto-color-emoji", sheets: ["400.css"], then: [] },
 };
@@ -64,14 +65,6 @@ const NAMES: Record<Name, string> = {
 /** The names that Chromium itself falls back on. They get real fonts, for text that nothing else reaches. */
 const BUILT_IN: Record<string, Name> = { Arial: "sans", Times: "serif", "Times New Roman": "serif" };
 
-const family = (name: Name) => `samepixels ${name}`;
-const stack = (name: Name) => [name, ...STAND_INS[name].then].map((each) => `"${family(each)}"`).join(", ");
-
-function forEach(lists: Record<Name, string>): Record<string, string> {
-  const names = Object.entries(lists) as [Name, string][];
-  return Object.fromEntries(names.flatMap(([name, list]) => list.split(",").flatMap((each) => (each.trim() ? [[each.trim(), stack(name)]] : []))));
-}
-
 interface Face {
   file: string;
   weight: string;
@@ -80,55 +73,98 @@ interface Face {
   isLatin: boolean;
 }
 
-/** Reads the `@font-face` rules of one of the font packages. */
-function facesOf({ package: name, sheets }: StandIn): Face[] {
-  const folder = dirname(require.resolve(`${name}/package.json`));
-  return sheets.flatMap((sheet) => {
-    const css = readFileSync(join(folder, sheet), "utf8");
-    return [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map(([, rule]): Face => {
-      const get = (property: string) => new RegExp(`${property}:\\s*([^;]+);?`).exec(rule!)?.[1]!.trim() ?? "";
-      const file = /files\/([^)"']+\.woff2)/.exec(rule!)![1]!;
-      return { file, weight: get("font-weight"), style: get("font-style"), range: get("unicode-range"), isLatin: /-latin-(?!ext)/.test(file) };
-    });
+/** Where each font file is that a page may ask for. */
+const paths = new Map<string, string>();
+function nameOf(path: string): string {
+  let name = basename(path);
+  while ((paths.get(name) ?? path) !== path) name = `other-${name}`;
+  paths.set(name, path);
+  return name;
+}
+
+/** Reads the `@font-face` rules of a stylesheet. */
+function facesOf(sheet: string): Face[] {
+  const css = readFileSync(sheet, "utf8");
+  return [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].flatMap(([, rule]): Face[] => {
+    const get = (property: string) => new RegExp(`${property}:\\s*([^;]+);?`).exec(rule!)?.[1]!.trim() ?? "";
+    const address = /url\(\s*["']?([^"')]+)/.exec(get("src"))?.[1];
+    if (!address) return [];
+    const file = nameOf(join(dirname(sheet), address));
+    return [{ file, weight: get("font-weight") || "400", style: get("font-style") || "normal", range: get("unicode-range") || "U+0-10ffff", isLatin: /-latin-(?!ext)/.test(file) }];
   });
 }
 
-const packageOf = new Map<string, string>();
+/** One of the fonts that the user wants to fall back on: a font file, or a stylesheet with several. */
+function facesOfExtra(name: string): Face[] {
+  const file = existsSync(name) ? resolve(name) : require.resolve(name, { paths: [process.cwd()] });
+  if (file.endsWith(".css")) return facesOf(file);
+  const { tables } = readFont(readFileSync(file));
+  const os2 = tables["OS/2"];
+  if (!os2) throw new Error(`samepixels can't use ${name}: it has no "OS/2" table`);
+  let weight = String(os2.readUInt16BE(4));
+  const axes = tables["fvar"];
+  for (let i = 0; axes && i < axes.readUInt16BE(8); i++) {
+    const at = axes.readUInt16BE(4) + axes.readUInt16BE(10) * i;
+    if (tagAt(axes, at) === "wght") weight = `${axes.readInt16BE(at + 4)} ${axes.readInt16BE(at + 12)}`;
+  }
+  return [{ file: nameOf(file), weight, style: os2.readUInt16BE(62) & 1 ? "italic" : "normal", range: "U+0-10ffff", isLatin: false }];
+}
+
 const converted = new Map<string, Buffer>();
-let blank: Buffer | undefined;
 
 /** One of the stand-ins' font files, converted, or the font that hides others. */
 export function standInFile(file: string, bold = false): Buffer | undefined {
-  if (file === "blank") return (blank ??= blankFont());
-  const name = packageOf.get(file);
-  if (!name) return undefined;
-  const key = `${file} ${bold}`;
+  const path = paths.get(file);
+  if (!path && file !== "blank") return undefined;
+  const key = `${path} ${bold}`;
   let font = converted.get(key);
   if (!font) {
-    font = readFileSync(join(dirname(require.resolve(`${name}/package.json`)), "files", file));
-    if (name !== STAND_INS.emoji.package) font = writeFont(paintEveryGlyph(readFont(font), bold));
+    font = path ? readFileSync(path) : blankFont();
+    // The emoji font is large, and made of color glyphs already.
+    if (path && !path.includes(STAND_INS.emoji.package)) font = convertFont(font, bold) ?? font;
     converted.set(key, font);
   }
   return font;
 }
 
-/** Leaves the characters that are emoji first of all, such as "\u26a1", to the emoji font. */
-function withoutEmoji(range: string): string {
-  return range
-    .split(",")
-    .flatMap((part) => {
-      const [first = 0, last = first] = part.trim().slice(2).split("-").map((code) => parseInt(code, 16));
-      if (last < 0x2300) return [part.trim()];
-      const kept: [number, number][] = [];
-      for (let code = first; code <= last; code++) {
-        if (/\p{Emoji_Presentation}/u.test(String.fromCodePoint(code))) continue;
-        const previous = kept[kept.length - 1];
-        if (previous?.[1] === code - 1) previous[1] = code;
-        else kept.push([code, code]);
-      }
-      return kept.map(([from, to]) => `U+${from.toString(16)}-${to.toString(16)}`);
-    })
-    .join(", ");
+type Range = [first: number, last: number];
+
+const readRanges = (text: string): Range[] =>
+  text.split(",").map((part) => {
+    const [first = 0, last = first] = part.trim().slice(2).split("-").map((code) => parseInt(code, 16));
+    return [first, last];
+  });
+const writeRanges = (ranges: Range[]) => ranges.map(([first, last]) => `U+${first.toString(16)}${last > first ? `-${last.toString(16)}` : ""}`).join(", ");
+
+function without(ranges: Range[], others: Range[]): Range[] {
+  return others.reduce(
+    (left, [from, to]) =>
+      left.flatMap(([first, last]): Range[] => {
+        if (last < from || first > to) return [[first, last]];
+        return [...(first < from ? [[first, from - 1] as Range] : []), ...(last > to ? [[to + 1, last] as Range] : [])];
+      }),
+    ranges,
+  );
+}
+
+let emoji: Range[] | undefined;
+/** The characters that are emoji first of all, such as "\u26a1". */
+function emojiRanges(): Range[] {
+  if (emoji) return emoji;
+  emoji = [];
+  for (let code = 0x2300; code < 0x1fb00; code++) {
+    if (!/\p{Emoji_Presentation}/u.test(String.fromCodePoint(code))) continue;
+    const previous = emoji[emoji.length - 1];
+    if (previous?.[1] === code - 1) previous[1] = code;
+    else emoji.push([code, code]);
+  }
+  return emoji;
+}
+
+/** The same for an address that a page asks for, or undefined if it isn't one of ours. */
+export function standInAt(address: string): Buffer | undefined {
+  const file = address.replace(NOTE, "");
+  return standInFile(file, file !== address);
 }
 
 /** A font without a single letter. */
@@ -148,39 +184,72 @@ function blankFont(): Buffer {
   return writeFont({ flavor: 0x10000, tables });
 }
 
-let prepared: PageOptions | undefined;
+const prepared = new Map<string, PageOptions>();
 
-/** Everything that a page needs to know about the stand-ins. */
-export function pageOptions(): PageOptions {
-  if (prepared) return prepared;
+/** Everything that a page needs to know about the stand-ins. The user can add fonts for characters that none of them has. */
+export function pageOptions(extra: readonly string[] = []): PageOptions {
+  const key = JSON.stringify(extra);
+  const known = prepared.get(key);
+  if (known) return known;
+
   const data: string[] = [];
   const fonts: PageFont[] = [];
   const local: Record<string, string> = {};
-  const embed = (font: Buffer) => data.push(font.toString("base64")) - 1;
+  const embed = (file: string) => data.push(standInFile(file)!.toString("base64")) - 1;
+  const family = (name: string) => `samepixels ${name}`;
+  const stack: Stack = (name) =>
+    [name, ...STAND_INS[name].then]
+      .filter((each) => each !== "extra" || extra.length)
+      .map((each) => `"${family(each)}"`)
+      .join(", ");
+  const forEach = (lists: Record<Name, string>): Record<string, string> => {
+    const names = (Object.entries(lists) as [Name, string][]).flatMap(([name, list]) => list.split(",").map((each) => [each.trim(), stack(name)]));
+    return Object.fromEntries(names.filter(([each]) => each));
+  };
 
   for (const name of Object.keys(STAND_INS) as Name[]) {
-    const faces = facesOf(STAND_INS[name]);
-    for (const { file } of faces) packageOf.set(file, STAND_INS[name].package);
-    const names = [family(name), ...Object.keys(BUILT_IN).filter((key) => BUILT_IN[key] === name)];
-    const isEmbedded = ({ isLatin }: Face) => isLatin && name !== "symbols";
-    // Where two fonts have the same character, the last one counts. That has to be the one that is there from the start.
-    const sorted = [...faces.filter((face) => !isEmbedded(face)), ...faces.filter(isEmbedded)];
-    for (const face of sorted) {
-      const source = isEmbedded(face) ? embed(standInFile(face.file)!) : face.file;
-      const range = name === "emoji" ? face.range : withoutEmoji(face.range);
-      for (const each of names) fonts.push({ family: each, source, weight: face.weight, style: face.style, range });
+    const { package: folder, sheets } = STAND_INS[name];
+    const faces = sheets.flatMap((sheet) => facesOf(join(dirname(require.resolve(`${folder}/package.json`)), sheet)));
+    const names = [family(name), ...Object.keys(BUILT_IN).filter((each) => BUILT_IN[each] === name)];
+    // Converted fonts have a narrow space as well, which is an ordinary one.
+    const latin = [...readRanges(faces.find(({ isLatin }) => isLatin)?.range ?? "U+0"), ...readRanges("U+202F")];
+    for (const { file, weight, style, range, isLatin } of faces) {
+      // The Latin letters are there from the start. The rest loads when a page needs it, which it must not because of a space.
+      const source = isLatin && name !== "symbols" ? embed(file) : file;
+      let ranges = isLatin ? latin : without(readRanges(range), latin);
+      if (name !== "emoji") ranges = without(ranges, emojiRanges());
+      for (const each of names) fonts.push({ family: each, source, weight, style, range: writeRanges(ranges) });
     }
     const regular = faces.find(({ isLatin, weight, style }) => isLatin && style === "normal" && /^400|^100 /.test(weight));
     if (regular) for (const each of NAMES[name].split(",")) local[each.trim()] = regular.file;
   }
 
-  const css: CssOptions = { keywords: forEach(KEYWORDS), names: forEach(NAMES), standard: stack("serif"), caption: stack("sans"), local, boldNote: BOLD_NOTE };
-  prepared = { css, data, fonts, blank: embed(standInFile("blank")!), base: baseSheet(), path: PATH, bridge: BRIDGE };
-  return prepared;
+  const css: CssOptions = {
+    keywords: forEach(KEYWORDS),
+    names: forEach(NAMES),
+    standard: stack("serif"),
+    caption: stack("sans"),
+    local,
+    boldNote: BOLD_NOTE,
+  };
+  const { boldWeight } = cssRewriter(css, String);
+  for (const { file, weight, style, range } of extra.flatMap(facesOfExtra)) {
+    const face = { family: family("extra"), style, range };
+    fonts.push({ ...face, source: file, weight });
+    const bold = boldWeight(weight);
+    if (bold) fonts.push({ ...face, source: `${file}?${BOLD_NOTE}`, weight: bold });
+  }
+
+  const options = { css, data, fonts, blank: embed("blank"), base: baseSheet(stack), path: PATH, bridge: BRIDGE };
+  prepared.set(key, options);
+  return options;
 }
 
+/** The fonts for a piece of text, as CSS: the one that it asks for, and what to fall back on. */
+type Stack = (name: Name) => string;
+
 /** The styles that every browser gives to pages without any, for what differs between systems. The page's own styles always win. */
-function baseSheet(): string {
+function baseSheet(stack: Stack): string {
   const stripe = (angle: number) =>
     `linear-gradient(${angle}deg, transparent calc(50% - 1.35px), currentColor calc(50% - .65px) calc(50% + .65px), transparent calc(50% + 1.35px))`;
   return `

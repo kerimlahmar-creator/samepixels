@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Request, Route } from "@playwright/test";
 import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
 import { convertFont } from "./font/convert";
-import { BOLD_NOTE, PATH, standInFile } from "./standins";
+import { NOTE, PATH, standInFile } from "./standins";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
 type Matcher = Parameters<BrowserContext["route"]>[0];
@@ -20,8 +20,6 @@ export interface Network {
   /** Fonts that could not be converted, and why. */
   problems: Map<string, string>;
 }
-
-const NOTE = new RegExp(`[?&]${BOLD_NOTE}(?=#|$)`);
 
 export async function changeNetwork(context: BrowserContext, css: CssOptions): Promise<Network> {
   const problems = new Map<string, string>();

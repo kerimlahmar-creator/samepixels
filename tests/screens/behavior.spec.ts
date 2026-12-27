@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "samepixels";
-import { installedFonts } from "./installed-fonts";
+import { expect, installedFonts, test } from "samepixels";
+import { describe } from "../../dist/report";
 
 const FONT = "/node_modules/@fontsource/lora/files/lora-latin-400-normal.woff2";
 
@@ -74,6 +74,23 @@ test("a script that loads every font only finds the page's own", async ({ page }
   await page.goto("/pages/webfonts.html");
   const names = await page.evaluate(() => [...new Set([...document.fonts].map(({ family }) => family))].sort());
   expect(names).toEqual(["Arial", "Fallback", "Icons", "Linked", "Missing", "Styled", "Variable", "serif"].filter((name) => name !== "serif"));
+});
+
+test.describe("more fonts", () => {
+  test.use({ samepixels: { fonts: ["@fontsource/noto-sans-thai/400.css"] } });
+  test("cover more languages", async ({ page }) => {
+    await page.goto("/pages/system.html");
+    await page.setContent(`<style>p { margin: 0; font: 20px sans-serif }</style><p>Thai: ภาษาไทย, <b>ตัวหนา</b> ✓ 😀</p>`);
+    await expect(page).toHaveScreenshot("thai.png", { clip: { x: 0, y: 0, width: 300, height: 40 } });
+    expect(await installedFonts(page)).toEqual([]);
+  });
+});
+
+test("tells which text needs a font of this computer", async ({ page, context }) => {
+  await page.goto("/pages/system.html");
+  await page.setContent("<p>All fine</p><p>Some ภาษา here</p>");
+  const report = await describe(context, new Map([["https://a.example/b.woff2", "it is broken"]]));
+  expect(report).toMatch(/^Not converted.*b\.woff2 \(it is broken\)\nDrawn with ".*" from this computer: ภาษ in "Some ภาษา here"\nOther computers may not have this font\. The "fonts" option/);
 });
 
 test("other tabs", async ({ page, context }) => {

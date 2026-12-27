@@ -32,6 +32,7 @@
   "devDependencies": {
     "@fontsource-variable/roboto-flex": "6.0.0",
     "@fontsource/lora": "6.0.0",
+    "@fontsource/noto-sans-thai": "6.0.0",
     "@ibm/plex-sans": "2.0.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
