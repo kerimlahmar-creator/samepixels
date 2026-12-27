@@ -1,12 +1,17 @@
 /** Small helpers for reading and writing the big-endian numbers that font files are made of. */
 
-export const u16 = (...values: number[]): Buffer => {
+/** Lists can have a hundred thousand numbers, which is too many to pass as separate ones. */
+type Numbers = (number | readonly number[])[];
+
+export const u16 = (...numbers: Numbers): Buffer => {
+  const values = numbers.flat();
   const out = Buffer.alloc(2 * values.length);
   values.forEach((value, i) => out.writeUInt16BE(value & 0xffff, 2 * i));
   return out;
 };
 
-export const u32 = (...values: number[]): Buffer => {
+export const u32 = (...numbers: Numbers): Buffer => {
+  const values = numbers.flat();
   const out = Buffer.alloc(4 * values.length);
   values.forEach((value, i) => out.writeUInt32BE(value >>> 0, 4 * i));
   return out;

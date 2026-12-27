@@ -147,16 +147,16 @@ function addBoxes(tables: Font["tables"], boxes: { width: number; height: number
     if (height) add(outlineOfBox(width, height));
   }
   tables["glyf"] = Buffer.concat(outlines);
-  tables["loca"] = u32(...starts, end);
+  tables["loca"] = u32(starts, end);
   tables["head"]!.writeInt16BE(1, 50);
 
   const hmtx = tables["hmtx"]!;
   const wideCount = tables["hhea"]!.readUInt16BE(34);
   const leftEdge = (glyph: number) => hmtx.readInt16BE(glyph < wideCount ? 4 * glyph + 2 : 4 * wideCount + 2 * (glyph - wideCount));
   const widths = Array.from({ length: count }, (_, glyph) => [widthOf(tables, glyph), leftEdge(glyph)]);
-  tables["hmtx"] = u16(...widths.flat(), ...boxes.flatMap(({ width }) => [width, 0]));
+  tables["hmtx"] = u16(widths.flat(), boxes.flatMap(({ width }) => [width, 0]));
   tables["hhea"]!.writeUInt16BE(count + boxes.length, 34);
-  if (tables["vmtx"]) tables["vmtx"] = Buffer.concat([tables["vmtx"], u16(...boxes.map(() => 0))]);
+  if (tables["vmtx"]) tables["vmtx"] = Buffer.concat([tables["vmtx"], u16(boxes.map(() => 0))]);
 
   // Version 3 of this table has no names for glyphs, so it doesn't need any for the boxes.
   const post = Buffer.alloc(32);
@@ -194,7 +194,7 @@ function keepBoxesStill(tables: Font["tables"], count: number, added: number): v
   if (widths) {
     const entries = Array.from({ length: count }, (_, glyph) => widthEntry(widths, glyph));
     const nothing = Array.from({ length: added }, () => 0xffffffff);
-    const list = Buffer.concat([Buffer.from([0, 0x3f]), u16(count + added), u32(...entries, ...nothing)]);
+    const list = Buffer.concat([Buffer.from([0, 0x3f]), u16(count + added), u32(entries, nothing)]);
     const start = (widths.length + 3) & ~3;
     tables["HVAR"] = Buffer.concat([widths, Buffer.alloc(start - widths.length), list]);
     tables["HVAR"].writeUInt32BE(start, 8);

@@ -77,7 +77,7 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
         const body = ownFile(decodeURIComponent(pathname.slice(at + PATH.length)), NOTE.test(request.url()));
         const headers = { "access-control-allow-origin": "*", "cache-control": "max-age=3600" };
         await (body ? route.fulfill({ contentType: "font/ttf", headers, body }) : route.abort());
-      } else if (isOurs(request)) await answer(route, undefined);
+      } else if (needsChange(request)) await answer(route, undefined);
       else await route.fallback();
     } catch {
       // Either the page is gone, or the server can't be reached. The browser reports that better than we can.
@@ -90,7 +90,10 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
   function wrap(handler: Handler): Handler {
     let wrapped = handlers.get(handler);
     if (!wrapped) {
-      wrapped = (route, request) => handler(isOurs(request) ? passThrough(route) : route, request);
+      wrapped = (route, request) => {
+        if (request.url().includes(PATH)) return route.fallback(); // nothing that a test should have to know about
+        return handler(needsChange(request) ? passThrough(route) : route, request);
+      };
       handlers.set(handler, wrapped);
     }
     return wrapped;
@@ -125,7 +128,7 @@ export async function changeNetwork(context: BrowserContext, css: CssOptions): P
 
 const isFile = (request: Request) => request.url().startsWith("file:");
 
-function isOurs(request: Request): boolean {
+function needsChange(request: Request): boolean {
   const type = request.resourceType();
   if (type === "font") return true;
   // A stylesheet from another site may come with a checksum, and then it has to stay as it is. The page can change that kind later.

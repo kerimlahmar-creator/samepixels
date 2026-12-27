@@ -133,7 +133,7 @@ function rebuildGlyphs(data: Buffer): { glyf: Buffer; loca: Buffer; leftEdges: I
     }
     offsets.push(at);
   }
-  return { glyf: Buffer.concat(pieces), loca: u32(...offsets), leftEdges };
+  return { glyf: Buffer.concat(pieces), loca: u32(offsets), leftEdges };
 }
 
 function compositeGlyph(box: Buffer, composites: Reader, glyphs: Reader, instructions: Reader): Buffer {
@@ -200,7 +200,7 @@ function simpleGlyph(
   return Buffer.concat([
     u16(contourCount),
     box ?? u16(left, bottom, right, top),
-    u16(...ends, length),
+    u16(ends, length),
     instructions.take(length),
     Buffer.from(outFlags),
     Buffer.from(outX),
@@ -215,5 +215,5 @@ function rebuildWidths(data: Buffer, glyphCount: number, wideCount: number, left
   const widths = Array.from({ length: wideCount }, () => reader.u16());
   const wide = widths.map((_, i) => (flags & 1 ? leftEdges[i]! : reader.i16()));
   const rest = Array.from({ length: glyphCount - wideCount }, (_, i) => (flags & 2 ? leftEdges[wideCount + i]! : reader.i16()));
-  return u16(...widths.flatMap((width, i) => [width, wide[i]!]), ...rest);
+  return u16(widths.flatMap((width, i) => [width, wide[i]!]), rest);
 }

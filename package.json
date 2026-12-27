@@ -27,6 +27,7 @@
     "@fontsource/dejavu-sans": "6.0.0",
     "@fontsource/gelasio": "6.0.0",
     "@fontsource/noto-color-emoji": "6.0.0",
+    "@fontsource/stix-two-math": "6.0.0",
     "@fontsource/tinos": "6.0.0"
   },
   "devDependencies": {

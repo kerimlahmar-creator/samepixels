@@ -75,7 +75,7 @@ export function writeCharacterMap({ glyphs, variations }: CharacterMap): Buffer 
     if (group && character === group[1] + 1 && glyph === group[2] + character - group[0]) group[1] = character;
     else groups.push([character, character, glyph]);
   }
-  const main = Buffer.concat([u16(12, 0), u32(16 + 12 * groups.length, 0, groups.length), u32(...groups.flat())]);
+  const main = Buffer.concat([u16(12, 0), u32(16 + 12 * groups.length, 0, groups.length), u32(groups.flat())]);
 
   if (!variations) return Buffer.concat([u16(0, 1, 3, 10), u32(12), main]);
   const header = 4 + 2 * 8;

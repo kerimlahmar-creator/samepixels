@@ -366,7 +366,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   function fixInlineStyle(element: HTMLElement | SVGElement): void {
     const { style } = element;
     const styles: Record<string, string> = {};
-    for (const property of ["font-family", ...[...style].filter((name) => name.startsWith("--"))]) {
+    for (const property of ["font-family", "hyphens", ...[...style].filter((name) => name.startsWith("--"))]) {
       const value = style.getPropertyValue(property);
       const changed = value && css.value(property, value);
       if (!changed) continue;
@@ -421,7 +421,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   // --------------------------------------------------------------------------------------------------- Everything on a page
 
   const CODE = "code, kbd, listing, plaintext, pre, samp, tt, xmp";
-  const INTERESTING = `${CODE}, select, textarea, style, link, [style*="font"], [style*="--"], [style*="appearance"], [font-family], font[face]`;
+  const INTERESTING = `${CODE}, select, textarea, style, link, [style*="font"], [style*="--"], [style*="appearance"], [style*="hyphens"], [font-family], font[face]`;
 
   function fixElement(element: Element): void {
     if (element.matches("style, link")) fixSheet((element as HTMLStyleElement).sheet);

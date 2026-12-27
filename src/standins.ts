@@ -22,7 +22,7 @@ interface StandIn {
   /** What to fall back on for characters that it doesn't have. The extra ones are the user's own. */
   then: (Name | "extra")[];
 }
-type Name = "sans" | "ui" | "serif" | "georgia" | "mono" | "symbols" | "emoji";
+type Name = "sans" | "ui" | "serif" | "georgia" | "mono" | "math" | "symbols" | "emoji";
 
 const FOUR = ["400.css", "400-italic.css", "700.css", "700-italic.css"];
 const STAND_INS: Record<Name, StandIn> = {
@@ -31,6 +31,7 @@ const STAND_INS: Record<Name, StandIn> = {
   serif: { package: "@fontsource/tinos", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
   georgia: { package: "@fontsource/gelasio", sheets: FOUR, then: ["serif", "extra", "symbols", "emoji"] },
   mono: { package: "@fontsource/cousine", sheets: FOUR, then: ["extra", "symbols", "emoji"] },
+  math: { package: "@fontsource/stix-two-math", sheets: ["400.css"], then: ["serif", "extra", "symbols", "emoji"] },
   symbols: { package: "@fontsource/dejavu-sans", sheets: ["400.css", "700.css"], then: ["emoji"] },
   emoji: { package: "@fontsource/noto-color-emoji", sheets: ["400.css"], then: [] },
 };
@@ -39,9 +40,10 @@ const STAND_INS: Record<Name, StandIn> = {
 const KEYWORDS: Record<Name, string> = {
   sans: "sans-serif, cursive, fantasy, -webkit-body",
   ui: "system-ui, -apple-system, blinkmacsystemfont, ui-sans-serif, ui-rounded",
-  serif: "serif, ui-serif, math, fangsong",
+  serif: "serif, ui-serif, fangsong",
   georgia: "",
   mono: "monospace, ui-monospace",
+  math: "math",
   symbols: "",
   emoji: "emoji",
 };
@@ -58,6 +60,7 @@ const NAMES: Record<Name, string> = {
   georgia: "charter, gelasio, georgia, georgia pro, iowan old style",
   mono: `andale mono, bitstream vera sans mono, cascadia code, cascadia mono, consolas, courier, courier new, cousine, dejavu sans mono,
     droid sans mono, liberation mono, lucida console, menlo, monaco, nimbus mono ps, sf mono, sfmono-regular, ubuntu mono`,
+  math: "cambria math, latin modern math, stix math, stix two math",
   symbols: "apple symbols, segoe ui symbol, symbola, webdings, wingdings, zapf dingbats",
   emoji: "android emoji, apple color emoji, emojisymbols, noto color emoji, segoe ui emoji, twemoji mozilla",
 };
@@ -261,7 +264,9 @@ function baseSheet(stack: Stack): string {
   button, input, select, ::file-selector-button { font-family: ${stack("sans")} }
   textarea, input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) { font-family: ${stack("mono")} }
   code, kbd, listing, plaintext, pre, samp, tt, xmp { --samepixels-code: ${stack("mono")}, monospace }
-  math { font-family: ${stack("serif")}, math }
+  math { font-family: ${stack("math")}, math }
+  :is(audio, video)::-webkit-media-controls-current-time-display { font-family: ${stack("sans")} }
+  :is(audio, video)::-webkit-media-controls-time-remaining-display { font-family: ${stack("sans")} }
 
   :focus-visible { outline-color: light-dark(#005fcc, #99c8ff) }
   ::selection { background-color: light-dark(#b3d7ff, #3f638b) }

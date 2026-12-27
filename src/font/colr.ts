@@ -80,6 +80,6 @@ function boldDrawings(glyphCount: number, boldness: number): Drawings {
   return {
     drawings: Buffer.concat(drawings),
     starts: drawings.map(({ length }, i) => length * i),
-    layers: Buffer.concat([u32(count, ...layerStarts), ...layers, fillWith(BLACK)]),
+    layers: Buffer.concat([u32(count, layerStarts), ...layers, fillWith(BLACK)]),
   };
 }
