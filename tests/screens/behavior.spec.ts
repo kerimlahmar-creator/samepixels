@@ -102,6 +102,21 @@ test("every element keeps its size", async ({ browser }) => {
   expect(sizes[1]).toEqual(sizes[0]);
 });
 
+test("text in web fonts keeps its width", async ({ browser, baseURL }) => {
+  const widths: number[][] = [];
+  for (const isOn of [false, true]) {
+    const context = await browser.newContext();
+    if (isOn) await samepixels(context);
+    const page = await context.newPage();
+    await page.goto(`${baseURL}/pages/effects.html`);
+    await page.evaluate(() => document.fonts.ready);
+    widths.push(await page.locator("section span:not(.first), text").evaluateAll((all) => all.map((element) => element.getBoundingClientRect().width)));
+    await context.close();
+  }
+  expect(widths[1]!.length).toBeGreaterThan(70);
+  widths[1]!.forEach((width, i) => expect(Math.abs(width - widths[0]![i]!), `number ${i}`).toBeLessThan(0.6));
+});
+
 test("text keeps its color", async ({ browser }) => {
   // The middle of a "█" has the color of the text.
   const styles = [

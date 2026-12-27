@@ -42,7 +42,7 @@ export function changeImage(svg: string, options: PageOptions, embed: Embed): st
   };
   const rule = (family: string, source: number | string, rest: string) => `@font-face{font-family:${JSON.stringify(family)};${rest};src:url("data:font/ttf;base64,${data(source)}")}`;
   const fonts = [
-    ...[...css.families].map((family) => rule(family, options.blank, "font-stretch:50%;unicode-range:U+10FFFE")),
+    ...[...css.families].map((family) => rule(family, options.blank, "font-stretch:200%;unicode-range:U+10FFFE")),
     ...options.fonts.filter(isNeeded).map(({ family, source, weight, style, range }) => rule(family, source, `font-weight:${weight};font-style:${style};unicode-range:${range}`)),
   ];
   return changed.replace(ROOT, (root) => `${root}<style xmlns="http://www.w3.org/2000/svg">${encode(fonts.join("\n"))}</style>`);

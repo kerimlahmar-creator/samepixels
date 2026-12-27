@@ -235,7 +235,7 @@ function changeSheet(text: string, options: CssOptions, embed: Embed): string {
   const changed = css.weakest(css.sheet(text));
   const hidden = [...css.families].map((family) => {
     const name = family.replace(/["\\]/g, "\\$&").replace(/\n/g, " ");
-    return `@font-face{font-family:"${name}";font-stretch:50%;unicode-range:U+10FFFE;src:url("${PATH}blank")}`;
+    return `@font-face{font-family:"${name}";font-stretch:200%;unicode-range:U+10FFFE;src:url("${PATH}blank")}`;
   });
   // The empty layer at the end tells the page that this stylesheet is done.
   return `${changed}\n${hidden.join("\n")}\n@layer samepixels{}`;

@@ -110,8 +110,8 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     for (const family of css.families) {
       if (hidden.has(family) || family.startsWith("samepixels ")) continue;
       hidden.add(family);
-      // Fonts that the page brings itself have a normal width, so they always win against this one.
-      addFont({ family, source: options.blank, stretch: "50%", range: NOTHING });
+      // The browser looks for the font whose width is the closest. Hardly any page asks for one that is this wide.
+      addFont({ family, source: options.blank, stretch: "200%", range: NOTHING });
     }
     css.families.clear();
   }

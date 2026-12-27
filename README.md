@@ -65,7 +65,11 @@ A screenshot shows your layout, colors, images and web fonts. It doesn't show ho
 test.use({ samepixels: false });
 ```
 
-Two kinds of text look different from the original, though they are the same on every system. Outlined letters, made with `-webkit-text-stroke`, an SVG `stroke` or a canvas's `strokeText`, are filled in. SVG text with a gradient or a pattern is black.
+Some text looks a little different from the original, though it is the same on every system:
+
+- An underline runs through letters such as g and p, instead of leaving a gap for them.
+- Outlined letters, made with `-webkit-text-stroke`, an SVG `stroke` or a canvas's `strokeText`, are filled in.
+- SVG text with a gradient or a pattern is black.
 
 ## More languages
 
