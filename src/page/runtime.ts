@@ -263,17 +263,15 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   }
   const keyOf = ({ family, style, stretch, unicodeRange }: FontFace) => css.fontKey(family, style, stretch, unicodeRange);
 
-  let hasNewText = false;
+  /** Whether there is text on the page that needs fonts from later on. */
+  let hasUnusual = false;
   /**
    * What a script measures has to be right the first time, because some never measure again. An installed font would be there from the
    * start, so ours has to be there as well.
    */
   function measure<T>(read: () => T): T {
     flush();
-    if (!isAdded && hasNewText && mayLoad) {
-      hasNewText = false;
-      if (UNUSUAL.test(document.documentElement?.textContent ?? "")) addLater();
-    }
+    if (hasUnusual && !isAdded && mayLoad) addLater();
     let result = read();
     for (let tries = 0; tries < 3 && finishLoading(); tries++) result = read();
     return result;
@@ -860,7 +858,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   }
 
   function changed(records: MutationRecord[]): void {
-    hasNewText = true;
+    let read: Node | undefined;
     const sheets = new Set<Element>();
     const parents = new Set<Element>();
     for (const { type, target, addedNodes, attributeName } of records) {
@@ -872,6 +870,11 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
       }
       else if (element?.localName === "style") sheets.add(element);
       if (type === "childList") for (const node of addedNodes) if (node instanceof Element && node.isConnected) fixTree(node);
+      for (const node of isAdded || hasUnusual || type === "attributes" ? [] : type === "childList" ? addedNodes : [target]) {
+        if (read?.contains(node)) continue;
+        read = node;
+        hasUnusual ||= UNUSUAL.test(node.textContent ?? "");
+      }
     }
     for (const element of sheets) if (element.isConnected) fixElement(element);
     for (const parent of parents) {
