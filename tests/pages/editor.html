@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<link rel="stylesheet" href="/node_modules/codemirror/lib/codemirror.css">
+<script src="/node_modules/codemirror/lib/codemirror.js"></script>
+<script src="/node_modules/codemirror/mode/javascript/javascript.js"></script>
+<style>body{margin:16px;font:14px/1.5 Helvetica,Arial}.CodeMirror{border:1px solid #ccc;height:auto}</style>
+</head>
+<body><p>An editor that measures its letters</p><textarea id="t">import { test, expect } from "samepixels";
+
+test("home page", async ({ page }) => {
+  await page.goto("/"); // a comment that is long enough to wrap around the end of the line, if lines wrap at all here
+  await expect(page).toHaveScreenshot();
+});</textarea><script>const cm = CodeMirror.fromTextArea(document.getElementById("t"), { lineNumbers: true, mode: "javascript", lineWrapping: true, cursorBlinkRate: -1 }); cm.setSelection({ line: 3, ch: 8 }, { line: 3, ch: 17 });</script></body></html>

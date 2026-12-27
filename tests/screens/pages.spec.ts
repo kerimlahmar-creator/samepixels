@@ -1,6 +1,7 @@
+import { devices } from "@playwright/test";
 import { expect, installedFonts, samepixels, test } from "samepixels";
 
-for (const name of ["system", "forms", "scripts", "webfonts", "images"]) {
+for (const name of ["system", "forms", "webfonts", "scripts", "images", "bootstrap", "tailwind", "chart", "editor"]) {
   test(name, async ({ page }) => {
     await page.goto(`/pages/${name}.html`);
     if (name === "scripts") await page.locator("[data-done]").waitFor();
@@ -9,10 +10,48 @@ for (const name of ["system", "forms", "scripts", "webfonts", "images"]) {
   });
 }
 
+const FRAMEWORKS = {
+  none: undefined,
+  bulma: "bulma/css/bulma.min.css",
+  github: "github-markdown-css/github-markdown.css",
+  pico: "@picocss/pico/css/pico.min.css",
+  water: "water.css/out/water.css",
+};
+for (const [name, path] of Object.entries(FRAMEWORKS)) {
+  test(`every element, framework: ${name}`, async ({ page }) => {
+    await page.route("**/framework.css", (route) => (path ? route.fulfill({ path: `node_modules/${path}` }) : route.abort()));
+    await page.goto("/pages/everything.html");
+    await expect(page).toHaveScreenshot(`everything-${name}.png`, { fullPage: true });
+    expect(await installedFonts(page)).toEqual([]);
+  });
+}
+
+const { defaultBrowserType, ...phone } = devices["Pixel 7"]!;
+const SCREENS = { ordinary: {}, sharp: { deviceScaleFactor: 2 }, uneven: { deviceScaleFactor: 1.5 }, phone };
+for (const [screen, options] of Object.entries(SCREENS)) {
+  test.describe(() => {
+    test.use(options);
+    test(`unusual text, screen: ${screen}`, async ({ page }) => {
+      await page.goto("/pages/unusual.html");
+      await expect(page).toHaveScreenshot(`unusual-${screen}.png`, { fullPage: true, scale: "device" });
+      expect(await installedFonts(page)).toEqual([]);
+    });
+  });
+}
+
+test.describe(() => {
+  test.use({ samepixels: { fonts: ["@fontsource/noto-sans-jp/400.css", "@fontsource/noto-sans-jp/700.css"] } });
+  test("Japanese", async ({ page }) => {
+    await page.goto("/pages/japanese.html");
+    await expect(page).toHaveScreenshot("japanese.png", { fullPage: true });
+    expect(await installedFonts(page)).toEqual([]);
+  });
+});
+
 for (const recordedWith of [true, false]) {
-  test(`webfonts, from a recording made ${recordedWith ? "with" : "without"} this`, async ({ page, browser, baseURL }, testInfo) => {
+  test(`web fonts from a recording made ${recordedWith ? "with" : "without"} this`, async ({ page, browser, baseURL, viewport }, testInfo) => {
     const path = testInfo.outputPath("recorded.har");
-    const context = await browser.newContext({ recordHar: { path }, viewport: { width: 800, height: 600 } });
+    const context = await browser.newContext({ recordHar: { path }, viewport });
     if (recordedWith) await samepixels(context);
     const first = await context.newPage();
     await first.goto(`${baseURL}/pages/webfonts.html`);
