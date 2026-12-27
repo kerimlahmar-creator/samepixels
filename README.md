@@ -9,8 +9,10 @@ Take a screenshot on your Mac, and the test passes on Linux in CI. You need no D
 ## Install
 
 ```sh
-npm install --save-dev samepixels
+npm install --save-dev github:kerimlahmar-creator/samepixels#v0.1.0
 ```
+
+This gets it from GitHub, because it isn't on npm yet. Since version 12, npm only does that if your project's `.npmrc` says `allow-git=root`.
 
 Then change where `test` comes from:
 
