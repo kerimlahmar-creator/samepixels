@@ -65,6 +65,8 @@ A screenshot shows your layout, colors, images and web fonts. It doesn't show ho
 test.use({ samepixels: false });
 ```
 
+Two kinds of text look different from the original, though they are the same on every system. Outlined letters, made with `-webkit-text-stroke`, an SVG `stroke` or a canvas's `strokeText`, are filled in. SVG text with a gradient or a pattern is black.
+
 ## More languages
 
 The built-in fonts cover Latin, Greek, Cyrillic, Hebrew, Arabic, Armenian, Georgian and Lao. For others, name a font to fall back on. It can be a font file, or a stylesheet with `@font-face` rules, such as the ones from [Fontsource](https://fontsource.org):
@@ -110,7 +112,6 @@ await samepixels(context);
 
 ## What can still differ
 
-- Outlined text, made with `-webkit-text-stroke`
 - `<input type="datetime-local">`, which has a comma on some systems
 - Text that a web worker draws on a canvas
 - Text inside SVG images, unless their address ends in `.svg`

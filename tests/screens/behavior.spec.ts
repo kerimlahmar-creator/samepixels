@@ -102,6 +102,40 @@ test("every element keeps its size", async ({ browser }) => {
   expect(sizes[1]).toEqual(sizes[0]);
 });
 
+test("text keeps its color", async ({ browser }) => {
+  // The middle of a "█" has the color of the text.
+  const styles = [
+    "color: #393", "color: #3936", "color: #212529bf", "color: #3936; opacity: .5", "-webkit-text-fill-color: #3936", "color: color(display-p3 0 1 0 / .3)",
+    "color: transparent; text-shadow: 0 0 0 #3936", "color: transparent; background: linear-gradient(#393, #393); background-clip: text", "color: #393; filter: invert(1)",
+  ];
+  const html = `
+    <!doctype html><style>body { margin: 0 } * { font: 40px/50px monospace; height: 50px; margin: 0 } button { all: unset; display: block; color: #1010104d }</style>
+    ${styles.map((style) => `<p style="${style}">███</p>`).join("")}
+    <button disabled>███</button>
+    <svg style="display: block"><text y="40" fill="#393" fill-opacity=".4">███</text></svg>
+    <canvas height="50" style="display: block"></canvas>
+    <script>Object.assign(document.querySelector("canvas").getContext("2d"), { font: "40px monospace", globalAlpha: 0.4 }).fillText("███", 0, 40)</script>`;
+  const colors = async (isOn: boolean) => {
+    const context = await browser.newContext({ viewport: { width: 60, height: 50 * (styles.length + 3) } });
+    if (isOn) await samepixels(context);
+    const page = await context.newPage();
+    await page.setContent(html);
+    await page.evaluate(() => document.fonts.ready);
+    const picture = (await page.screenshot()).toString("base64");
+    const found = await page.evaluate(async (picture) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      canvas.drawImage(image, 0, 0);
+      return Array.from({ length: image.height / 50 }, (_, i) => [...canvas.getImageData(30, 50 * i + 25, 1, 1).data]);
+    }, picture);
+    await context.close();
+    return found;
+  };
+  const [ours, original] = [await colors(true), await colors(false)];
+  expect(ours.length).toBe(styles.length + 3);
+  ours.forEach((color, i) => color.forEach((value, channel) => expect(Math.abs(value - original[i]![channel]!), `line ${i}: ${color} instead of ${original[i]}`).toBeLessThanOrEqual(1)));
+});
+
 test("a stylesheet with a checksum", async ({ page }) => {
   const css = "p { font: 20px Verdana; color: rgb(1, 2, 3) }";
   const sum = await crypto.subtle.digest("SHA-256", Buffer.from(css));
