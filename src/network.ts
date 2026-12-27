@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Request, Route, Worker } from "@playwright/test";
 import { type CssOptions, cssRewriter, type Embed } from "./css/rewrite";
 import { type Bold, convertFont } from "./font/convert";
-import type { PageOptions } from "./page/runtime";
-import { BOLD_NOTE, boldFrom, NOTE, PATH, standInFile } from "./standins";
+import type { PageOptions, SheetNote } from "./page/runtime";
+import { BOLD_NOTE, BOLD_NOW, boldFrom, NOTE, PATH, standInFile } from "./standins";
 import { changeImage } from "./svg";
 
 type Handler = Parameters<BrowserContext["route"]>[1];
@@ -72,7 +72,7 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions, 
       if (!isSheet && !/<(?:[\w-]+:)?svg[\s>]/.test(text)) return route.fulfill({ status: 200, headers, body }); // another kind of image
       headers["content-type"] = `${isSheet ? "text/css" : "image/svg+xml"}; charset=utf-8`;
       const base = response?.url() || url;
-      await route.fulfill({ status: 200, headers, body: isSheet ? changeSheet(base === url ? text : absolute(text, base), page.css, embed) : changeImage(text, page, embed) });
+      await route.fulfill({ status: 200, headers, body: isSheet ? changeSheet(base === url ? text : absolute(text, base), base, page.css, embed) : changeImage(text, page, embed) });
     }
   }
 
@@ -91,6 +91,11 @@ export async function changeNetwork(context: BrowserContext, page: PageOptions, 
   function ownFile(request: Request, path: string): Buffer | undefined {
     const bold = boldFrom(request.url());
     const sent = request.postDataBuffer();
+    if (sent && path === BOLD_NOW) {
+      const addresses = JSON.parse(sent.toString()) as string[];
+      const address = addresses.find((address) => originals.has(address.replace(NOTE, "")));
+      return address === undefined ? undefined : convert(address, originals.get(address.replace(NOTE, ""))!.body, boldFrom(address));
+    }
     if (sent) return convert("a font that a script made", sent, bold);
     return path.startsWith("data:") ? convert(path, bytesOf(path), bold) : standInFile(path, bold);
   }
@@ -258,7 +263,7 @@ function convertOnce(file: Buffer, bold: Bold | undefined): Buffer {
   return font;
 }
 
-function changeSheet(text: string, options: CssOptions, embed: Embed): string {
+function changeSheet(text: string, base: string, options: CssOptions, embed: Embed): string {
   const local = Object.fromEntries(Object.entries(options.local).map(([name, file]) => [name, PATH + file]));
   const css = cssRewriter({ ...options, local }, embed);
   const changed = css.weakest(css.sheet(text));
@@ -267,7 +272,9 @@ function changeSheet(text: string, options: CssOptions, embed: Embed): string {
     return `@font-face{font-family:"${name}";font-stretch:200%;unicode-range:U+10FFFE;src:url("${PATH}blank")}`;
   });
   // The page can't look into a stylesheet from another site, but it can see the names of all fonts.
-  if (css.plain.size) hidden.push(`@font-face{font-family:"samepixels:${encodeURIComponent([...css.plain].join(","))}";unicode-range:U+10FFFE;src:url("${PATH}blank")}`);
+  const bolds = [...css.bolds].map(([key, files]): SheetNote["bolds"][number] => [key, files.map((file) => (URL.canParse(file, base) ? new URL(file, base).href : file))]);
+  const note = css.plain.size || bolds.length ? encodeURIComponent(JSON.stringify({ plain: [...css.plain].join(","), bolds } satisfies SheetNote)) : "";
+  if (note) hidden.push(`@font-face{font-family:"samepixels:${note}";unicode-range:U+10FFFE;src:url("${PATH}blank")}`);
   // The layer at the end tells the page that this stylesheet is done, and whether it says anything about making fonts bold.
   return `${changed}\n${hidden.join("\n")}\n@layer samepixels{${/font-synthesis/i.test(text) ? "font-synthesis{}" : ""}}`;
 }

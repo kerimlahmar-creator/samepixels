@@ -31,10 +31,18 @@ export interface PageOptions {
   base: string;
   /** The path of the addresses that the add-on answers itself. */
   path: string;
+  /** Behind that path, it answers with the bold version of a font that it has seen already. */
+  boldNow: string;
   /** The name of a function that returns fonts, for pages that may not load them. */
   bridge: string;
   /** What the browser itself would call our fonts, if a page asks which one it uses. */
   aliases: Record<string, string>;
+}
+
+/** What a stylesheet from the network tells the page: the selectors of rules whose only font is "monospace", and where bold fonts are. */
+export interface SheetNote {
+  plain: string;
+  bolds: [key: string, files: string[]][];
 }
 
 export function runtime(options: PageOptions, cssRewriter: (options: CssOptions, embed: Embed) => CssRewriter): void {
@@ -53,7 +61,7 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   const { insertRule, deleteRule, replaceSync, replace } = CSSStyleSheet.prototype;
   const Face = window.FontFace;
   const FaceSet = Object.getPrototypeOf(document.fonts) as FontFaceSet;
-  const { add, clear, delete: remove, has, load, values } = FaceSet;
+  const { add, check, clear, delete: remove, has, load, values } = FaceSet;
   const getter = <T extends object, K extends keyof T>(prototype: T, name: K) => Object.getOwnPropertyDescriptor(prototype, name)!.get as (this: T) => T[K];
   const rulesOf = getter(CSSStyleSheet.prototype, "cssRules");
   const styleOf = getter(CSSStyleRule.prototype, "style");
@@ -131,6 +139,8 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     css.families.clear();
     for (const selector of css.plain) addPlain(selector);
     css.plain.clear();
+    for (const [key, files] of css.bolds) bolds.set(key, files.map((file) => (URL.canParse(file, document.baseURI) ? new URL(file, document.baseURI).href : file)));
+    css.bolds.clear();
   }
 
   /** Fonts called "Arial" and the like, which count only if the page doesn't have one with the same name. */
@@ -142,6 +152,9 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     unlessTheirs.set(name, [...(unlessTheirs.get(name) ?? []), face]);
     hasNewFonts = true;
   }
+  const readNotes = new Set<string>();
+  /** Where to get the bold versions of fonts. */
+  const bolds = new Map<string, string[]>();
   const stretches = new WeakMap<FontFace, string>();
   let hasNewFonts = false;
   /** Whether the page lets the browser make fonts bold, and whether its styles say anything about that at all. */
@@ -153,7 +166,12 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
     for (const face of values.call(document.fonts)) {
       if (ours.has(face)) continue;
       const name = face.family.replace(/^(["'])(.*)\1$/, "$2").toLowerCase();
-      if (name.startsWith("samepixels:")) addPlain(decodeURIComponent(face.family.replace(/^"?samepixels:|"$/g, "")));
+      if (name.startsWith("samepixels:") && !readNotes.has(name)) {
+        readNotes.add(name);
+        const note = JSON.parse(decodeURIComponent(face.family.replace(/^"?samepixels:|"$/g, ""))) as SheetNote;
+        if (note.plain) addPlain(note.plain);
+        for (const [key, files] of note.bolds) bolds.set(key, files);
+      }
       if (face.unicodeRange === NOTHING) continue;
       for (const own of unlessTheirs.get(name) ?? []) remove.call(document.fonts, own);
       unlessTheirs.delete(name);
@@ -202,6 +220,10 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
   const UNUSUAL = /[^\0-\xff\u2013\u2014\u2018-\u201e\u2022\u2026\u20ac\u2122]/;
   const loadedNow = new Set<string>();
   function loadNow(font: string, text: string): void {
+    if (bolds.size && mayLoad && /\b(?:bold|[6-9]\d\d)\b[^,"]*\dpx/.test(font) && !check.call(document.fonts, font, text)) {
+      load.call(document.fonts, font, text).catch(() => undefined);
+      finishLoading();
+    }
     if (!mayLoad || !UNUSUAL.test(text) || loadedNow.has(font + text)) return;
     if (loadedNow.size > 5000) loadedNow.clear();
     loadedNow.add(font + text);
@@ -223,8 +245,21 @@ export function runtime(options: PageOptions, cssRewriter: (options: CssOptions,
       remove.call(document.fonts, face);
       addUnlessTheirs(description, data);
     }
+    // For bold text, the browser would have made a font bold that it has already, without waiting for anything.
+    const faces = bolds.size ? [...values.call(document.fonts)].filter((face) => !ours.has(face)) : [];
+    for (const face of faces) {
+      const files = face.status === "loading" && css.isBoldVersion(face.weight) ? bolds.get(keyOf(face)) : undefined;
+      if (!files || !faces.some((other) => other.status === "loaded" && css.boldWeight(other.weight) === face.weight && keyOf(other) === keyOf(face))) continue;
+      bolds.delete(keyOf(face));
+      const data = ask(options.boldNow, new TextEncoder().encode(JSON.stringify(files)));
+      if (!data) continue;
+      const { weight, style, stretch, unicodeRange, sizeAdjust, ascentOverride, descentOverride, lineGapOverride } = face as FontFace & { sizeAdjust: string };
+      add.call(document.fonts, new Face(face.family, data, { weight, style, stretch, unicodeRange, sizeAdjust, ascentOverride, descentOverride, lineGapOverride } as FontFaceDescriptors));
+      isAny = true;
+    }
     return isAny;
   }
+  const keyOf = ({ family, style, unicodeRange }: FontFace) => css.fontKey(family, style, unicodeRange);
 
   let hasNewText = false;
   /**

@@ -58,6 +58,10 @@ export interface CssRewriter {
   isBoldVersion(weight: string): boolean;
   /** What comes behind the address of a font for its bold version. */
   noteFor(weight: string): string;
+  /** Where the bold versions of fonts come from, for every font that needed one. A font may offer several files. */
+  bolds: Map<string, string[]>;
+  /** Tells fonts apart by their family, style and characters, however these are written. */
+  fontKey(family: string, style: string, range: string): string;
   /** The names that came up of fonts that may be installed on some computers only. */
   families: Set<string>;
   /** The selectors that came up of rules whose only font is "monospace". */
@@ -69,6 +73,7 @@ export interface CssRewriter {
 export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const families = new Set<string>();
   const plain = new Set<string>();
+  const bolds = new Map<string, string[]>();
 
   const WIDE = /^(?:inherit|initial|unset|revert|revert-layer)$/i;
   const SIZE_WORD = /^(?:xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger|math)$/i;
@@ -382,6 +387,17 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     return [`${file}${file!.includes("?") ? "&" : "?"}${note}`, ...rest].join("#");
   };
 
+  const addressIn = (part: string) => unescape(/^\s*url\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part)?.[2] ?? "");
+  const nameOf = (family: string) => unescape(withoutComments(family).replace(/^(["'])([^]*)\1$/, "$2")).toLowerCase();
+
+  function fontKey(family: string, style: string, range: string): string {
+    const ranges = split(range || "U+0-10FFFF", ",").map((part) => {
+      const [, start = "", any = "", end = ""] = /^U\+([0-9a-f]*)(\?*)(?:-([0-9a-f]+))?$/i.exec(withoutComments(part)) ?? [];
+      return [start + any.replaceAll("?", "0"), end || start + any.replaceAll("?", "f")].map((code) => parseInt(code, 16)).join("-");
+    });
+    return [nameOf(family), withoutComments(style).toLowerCase() || "normal", ...ranges].join();
+  }
+
   /**
    * Fonts from the computer that the CSS asks for by name, as `local("Arial")`, are on some computers only, so they go. For bold,
    * the address of each file gets a note, and the add-on answers it with a bold version.
@@ -397,7 +413,7 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
         standIn ??= options.local[unescape(local[2]!).toLowerCase()];
         continue;
       }
-      const address = unescape(/^\s*url\(\s*(["']?)([^]*?)\1\s*\)/i.exec(part)?.[2] ?? "");
+      const address = addressIn(part);
       const replace = (address: string) => part.replace(/url\(\s*(["']?)[^]*?\1\s*\)/i, () => `url("${address}")`);
       if (/^data:/i.test(address)) {
         kept.push(replace(embed(address, note)));
@@ -429,6 +445,8 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
     const weight = boldWeight(get("font-weight"));
     const src = get("src");
     if (!weight || !/url\(|local\(/i.test(src) || src.includes(options.boldNote)) return "";
+    const files = split(src, ",").map(addressIn).filter((address) => address && !/^data:/i.test(address));
+    if (files.length) bolds.set(fontKey(get("font-family"), get("font-style"), get("unicode-range")), files.map((file) => withNote(file, noteFor(get("font-weight")))));
     const others = declarations.filter(([property]) => !/^(?:src|font-weight)$/i.test(property)).map(([property, value]) => `${property}:${value}`);
     return `${prelude.trim()}{${[...others, `font-weight:${weight}`, `src:${source(src, get("font-weight"))}`].join(";")}}`;
   }
@@ -533,5 +551,5 @@ export function cssRewriter(options: CssOptions, embed: Embed): CssRewriter {
   const sides = ["top", "right", "bottom", "left", "block-start", "block-end", "inline-start", "inline-end"].map((side) => `border-${side}-color`);
   const colored = ["color", "background-color", "background-image", ...sides, "outline-color", "box-shadow", "text-shadow", "text-decoration-color", "fill", "stroke"];
   const properties = new Set(["font-family", "hyphens", "appearance", "all", "text-rendering", "scrollbar-gutter", "-webkit-text-stroke-width", ...colored]);
-  return { sheet, rule, weakest, value, companion, outline, shadows, around, plainCode, properties, source, boldWeight, isBoldVersion, noteFor, families, plain, notePlain };
+  return { sheet, rule, weakest, value, companion, outline, shadows, around, plainCode, properties, source, boldWeight, isBoldVersion, noteFor, bolds, fontKey, families, plain, notePlain };
 }

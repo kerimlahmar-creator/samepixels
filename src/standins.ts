@@ -9,6 +9,7 @@ import type { PageFont, PageOptions } from "./page/runtime";
 
 /** The add-on answers requests for this path itself. */
 export const PATH = "/__samepixels__/";
+export const BOLD_NOW = "bold-now";
 /** What the address of a font ends with if the page needs a bold version of it, followed by how bold it is now, such as "=400". */
 export const BOLD_NOTE = "samepixels-bold";
 export const NOTE = new RegExp(`[?&]${BOLD_NOTE}=(\\w+)(?=#|$)`);
@@ -278,7 +279,7 @@ export function pageOptions(extra: readonly string[] = [], folders: readonly str
     if (bold) fonts.push({ ...face, source: `${file}?${noteFor(weight)}`, weight: bold });
   }
 
-  const options = { css, data, fonts, blank: embed("blank"), base: baseSheet(stack), path: PATH, bridge: BRIDGE, aliases: ALIASES };
+  const options = { css, data, fonts, blank: embed("blank"), base: baseSheet(stack), path: PATH, boldNow: BOLD_NOW, bridge: BRIDGE, aliases: ALIASES };
   prepared.set(key, options);
   return options;
 }

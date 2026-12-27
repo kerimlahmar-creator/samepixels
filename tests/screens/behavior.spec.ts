@@ -170,6 +170,27 @@ test("a script that measures text at once", async ({ page }) => {
   expect(await page.evaluate("window.first")).toEqual(await page.evaluate("window.last"));
 });
 
+for (const [name, css] of Object.entries({ "in the page": "<style>@import url(/none.css)</style><style>FONT</style>", "from the network": '<link rel="stylesheet" href="/bold-now.css">' })) {
+  test(`bold text at once, in a font without a bold version, ${name}`, async ({ page }) => {
+    const font = "@font-face{font-family:'Only Regular';src:url(/node_modules/@fontsource/lora/files/lora-latin-400-normal.woff2);unicode-range:U+0000-00FF}";
+    await page.route("**/bold-now.css", (route) => route.fulfill({ contentType: "text/css", body: font }));
+    await page.route("**/bold-now", (route) => route.fulfill({ contentType: "text/html", body: `${css.replace("FONT", font)}<p style="font:16px 'Only Regular',monospace">Text <b></b></p>` }));
+    await page.goto("/bold-now");
+    const [regular, ...bold] = await page.evaluate(async () => {
+      await document.fonts.load("16px 'Only Regular'");
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.font = "16px 'Only Regular',monospace";
+      const { width } = context.measureText("Bold");
+      context.font = "bold 16px 'Only Regular',monospace";
+      const element = document.querySelector("b")!;
+      element.textContent = "Bold";
+      return [width, context.measureText("Bold").width, element.getBoundingClientRect().width];
+    });
+    // The browser's own bold text is as wide as the regular one.
+    for (const width of bold) expect(width).toBeCloseTo(regular!, 1);
+  });
+}
+
 test("a stylesheet with a checksum", async ({ page }) => {
   const css = "p { font: 20px Verdana; color: rgb(1, 2, 3) }";
   const sum = await crypto.subtle.digest("SHA-256", Buffer.from(css));
